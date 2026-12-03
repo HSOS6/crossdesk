@@ -42,6 +42,8 @@ class ScreenCapturerWin : public ScreenCapturer {
   int Destroy() override;
   int Start(bool show_cursor) override;
   int Stop() override;
+  bool SetFrameRate(int fps) override;
+  bool SupportsFrameRate(int fps) const override;
   // Applied on the capture-management thread, including secure-desktop capture.
   void SetCursorCapture(bool enabled) {
     show_cursor_.store(enabled, std::memory_order_relaxed);
@@ -72,7 +74,7 @@ class ScreenCapturerWin : public ScreenCapturer {
   // Serializes backend replacement (secure-desktop recovery runs on the
   // management thread) against the public entry points that dereference it.
   // Lock order: impl_mutex_ before alias_mutex_; never the reverse.
-  std::mutex impl_mutex_;
+  mutable std::mutex impl_mutex_;
   bool unattended_host_ = false;
   bool PrepareUnattendedDisplay();
   void UpdateNativeCursor(ScreenCapturer* backend);
@@ -84,7 +86,7 @@ class ScreenCapturerWin : public ScreenCapturer {
   ULONGLONG next_native_cursor_retry_ = 0;
   PrivacyController* privacy_ = nullptr;
   void NotifyPrivacyCapture(bool running);
-  int fps_ = 60;
+  std::atomic<int> fps_{60};
   cb_desktop_data cb_;
   cb_desktop_data cb_orig_;
 

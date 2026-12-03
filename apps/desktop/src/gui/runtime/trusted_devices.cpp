@@ -10,6 +10,10 @@
 
 #include "private_file.h"
 #include "runtime/device_identity_store.h"
+#ifdef _WIN32
+#include "rd_log.h"
+#include "runtime/stable_device_identity.h"
+#endif
 
 namespace crossdesk {
 namespace {
@@ -84,6 +88,29 @@ TrustedDevices::TrustedDevices(const std::filesystem::path& directory,
     }
   }
 
+#ifdef _WIN32
+  // The device signing key authenticates the cloud device id. Keep one key per
+  // Windows user so an identity that is reused from the stable identity store
+  // still matches the key the server has bound to it.
+  std::string shared_signing_key;
+  bool shared_signing_key_present = false;
+  std::filesystem::path shared_identity_directory;
+  try {
+    shared_identity_directory = StableDeviceIdentity::DefaultDirectory();
+    if (auto shared = device_identity_store::Read(shared_identity_directory)) {
+      const auto it = shared->find("trust_private_key");
+      if (it != shared->end() && it->is_string() &&
+          IsHex(it->get<std::string>(), 32)) {
+        shared_signing_key = it->get<std::string>();
+        shared_signing_key_present = true;
+      }
+    }
+  } catch (const std::exception& error) {
+    LOG_WARN("Cannot read the shared device signing key: {}", error.what());
+  }
+#endif
+  std::string chosen_signing_key;
+
   device_identity_store::Update(directory, [&](nlohmann::json& identity, bool identity_exists) {
     bool legacy_identity_exists = false;
     if (!identity_exists) {
@@ -113,6 +140,16 @@ TrustedDevices::TrustedDevices(const std::filesystem::path& directory,
       key_.reset(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
                                              secret.data(), secret.size()));
       OPENSSL_cleanse(secret.data(), secret.size());
+#ifdef _WIN32
+    } else if (shared_signing_key_present) {
+      // A fresh install folder reuses the user's existing key instead of
+      // generating one that no longer matches the cached device identity.
+      identity["trust_private_key"] = shared_signing_key;
+      auto secret = Unhex(shared_signing_key, 32);
+      key_.reset(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
+                                             secret.data(), secret.size()));
+      OPENSSL_cleanse(secret.data(), secret.size());
+#endif
     } else {
       Require(!exists && !legacy_identity_exists,
               "Device signing key is missing from an existing installation; restore the original identity");
@@ -125,6 +162,7 @@ TrustedDevices::TrustedDevices(const std::filesystem::path& directory,
       OPENSSL_cleanse(secret.data(), secret.size());
     }
     Require(bool(key_));
+    chosen_signing_key = identity.at("trust_private_key").get<std::string>();
     identity["trusted_devices_initialized"] = exists;
   });
 
@@ -132,6 +170,24 @@ TrustedDevices::TrustedDevices(const std::filesystem::path& directory,
   size_t size = public_key.size();
   Require(EVP_PKEY_get_raw_public_key(key_.get(), public_key.data(), &size) == 1 && size == 32);
   public_key_ = Hex(public_key.data(), public_key.size());
+#ifdef _WIN32
+  if (!shared_signing_key_present) {
+    try {
+      device_identity_store::Update(shared_identity_directory,
+          [&](nlohmann::json& shared, bool present) {
+            if (!present || !shared.contains("trust_private_key"))
+              shared["trust_private_key"] = chosen_signing_key;
+          });
+    } catch (const std::exception& error) {
+      LOG_WARN("Cannot store the shared device signing key: {}", error.what());
+    }
+  } else if (!chosen_signing_key.empty() &&
+             chosen_signing_key != shared_signing_key) {
+    // An existing installation keeps its bound key. The server rejects the
+    // mismatch once; the identity then re-registers with this local key.
+    LOG_WARN("Local device signing key differs from the user-shared key");
+  }
+#endif
   // The identity update is durable before removing the legacy secret. If this
   // write fails, reopening can safely retry with the same key and device list.
   if (!exists || !legacy_key.value.empty()) Save(devices_);
@@ -142,6 +198,30 @@ TrustedDevices::TrustedDevices(const std::filesystem::path& directory,
       identity["trusted_devices_initialized"] = true;
     });
   }
+}
+
+std::string TrustedDevices::SigningKeyHex() const {
+  std::array<uint8_t, 32> secret{};
+  size_t size = secret.size();
+  if (!key_ || EVP_PKEY_get_raw_private_key(key_.get(), secret.data(), &size) != 1 ||
+      size != 32)
+    return {};
+  auto result = Hex(secret.data(), secret.size());
+  OPENSSL_cleanse(secret.data(), secret.size());
+  return result;
+}
+
+void TrustedDevices::PublishSharedSigningKey() {
+#ifdef _WIN32
+  const auto key = SigningKeyHex();
+  if (key.empty()) return;
+  try {
+    device_identity_store::Update(StableDeviceIdentity::DefaultDirectory(),
+        [&](nlohmann::json& shared, bool) { shared["trust_private_key"] = key; });
+  } catch (const std::exception& error) {
+    LOG_WARN("Cannot publish the shared device signing key: {}", error.what());
+  }
+#endif
 }
 
 std::string TrustedDevices::Fingerprint(const std::string& public_key) {

@@ -25,6 +25,7 @@
 namespace crossdesk {
 
 class UpdateChecker;
+namespace account { class AccountClient; }
 namespace updater { class Controller; }
 
 // Slint application shell. GuiRuntime remains the owner of transport, media,
@@ -38,6 +39,15 @@ public:
 #ifdef _WIN32
   int RunUnattended(void* stop_event);
 #endif
+
+  // Device tools that act on a connected session, for callers outside the
+  // session window (the device page). `operation` is "reboot", "shutdown" or
+  // "lock"; the result says whether the request was sent, not whether the
+  // host carried it out. Both are UI-thread only.
+  bool RequestRemoteSystemOperation(const std::string& remote_id,
+                                    const std::string& operation);
+  // 观看模式: mouse and keyboard stay local while the video keeps playing.
+  void SetSessionViewOnly(const std::string& remote_id, bool view_only);
 
 private:
   struct SlintUi;
@@ -66,6 +76,30 @@ private:
   void TickLocalHost();
 #endif
   void PollUpdateCheck();
+  void PollAccount();
+  void SyncAccountPanel();
+  void RefreshAccountDevices();
+  // 添加设备；ID 已在账号里时就是改名（服务端的 note 是 upsert 的）。
+  void SubmitAccountDevice(const std::string& device_id,
+                           const std::string& note);
+  void SubmitAccountCredentials(const std::string& username,
+                                const std::string& password, bool registration);
+  // Main-window shell (2026-11).
+  void BindShellCallbacks();
+#ifdef _WIN32
+  void OpenPortWindow(const std::string& device);
+  void TickPortForward();
+  bool SendPortFrame(const std::string& device, const nlohmann::json& packet, bool host);
+  void OpenSessionTerminal(const std::string& device);
+  void TickSessionTerminals();
+#endif
+  void SyncShell();
+  void RebuildAccountDeviceRows(bool force = false);
+  void RebuildFavoriteRows();
+  void ShowQuickApps(const std::string& device_id);
+  void RunDeviceTool(const std::string& device_id, const std::string& tool);
+  void RunConnectedDeviceTool(const std::string& device_id, const std::string& tool);
+  void ShowToast(const std::string& text);
   void ExportDiagnosticLogs();
   void PollDiagnosticExport();
   void ShareLocalCursorState();
@@ -113,6 +147,24 @@ private:
   void SyncStreamKeyboardFocus();
   void SetStreamKeyboardFocus(StreamView& view, bool focused);
   bool AcceptStreamInput(StreamView& view);
+  // Session window chrome: clock, signal bars, window modes, host operations.
+  void SyncStreamChrome(StreamView& view);
+  void ShowStreamNotice(StreamView& view, const std::string& text);
+  bool SendSystemOperation(const std::shared_ptr<RemoteSession>& session,
+                           gui_detail::SystemOperationKind kind, bool enabled,
+                           bool restore_on_disconnect);
+  void SetStreamViewOnly(StreamView& view, bool view_only);
+  void SetStreamSmallWindow(StreamView& view, bool enabled);
+  void PlaceStreamSmallWindow(StreamView& view);
+  void SetStreamWindowFit(StreamView& view, int mode);
+  void ApplyStreamWindowOpacity(StreamView& view);
+  // Local chords (Ctrl+Alt+F ...). The native keyboard hook queues them; the
+  // window-event path asks directly. Neither forwards the chord key.
+  void ProcessSessionHotkeys();
+  void HandleSessionHotkey(StreamView& view, SessionHotkey action);
+  bool HandleStreamWindowHotkey(StreamView& view, const std::string& text,
+                                bool pressed, bool control, bool alt, bool shift,
+                                bool meta);
   void SyncIncomingControllers();
   void SyncTrustedDevices();
   void SyncFileTransferNotifications();
@@ -133,7 +185,8 @@ private:
   void StartPortableWindowsServiceInstall();
   void JoinPortableWindowsServiceInstallThread();
 #endif
-  void ConnectFromUi(const std::string &remote_id);
+  void ConnectFromUi(const std::string &remote_id,
+                     ConnectionIntent intent = ConnectionIntent::Desktop);
   void DisconnectSession(const std::string &remote_id);
   void CloseDisconnectedSessions();
   void ResetPointerMotion();
@@ -150,6 +203,9 @@ private:
 
   std::unique_ptr<SlintUi> ui_;
   std::unique_ptr<UpdateChecker> update_checker_;
+  std::unique_ptr<account::AccountClient> account_client_;
+  // 名字只上报一次：信令第一次连上时推给账号服务。
+  bool announced_self_ = false;
 #if CROSSDESK_HAS_UPDATER
   std::unique_ptr<updater::Controller> updater_;
 #endif

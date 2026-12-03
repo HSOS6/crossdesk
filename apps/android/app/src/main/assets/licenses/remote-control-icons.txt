@@ -1,0 +1,56 @@
+CrossDesk remote-session icons — third-party attribution
+
+These are open-source icons selected by comparing silhouettes and line weights
+with user-provided UU Remote screenshots. No UU-owned icon artwork was extracted,
+traced or redistributed. The app's home screen is not changed by this asset set.
+
+Discovery/catalogue: Yesicon https://yesicon.app/zh-Hans/
+SVG data source: Iconify public API https://api.iconify.design/
+Yesicon identifies Iconify as its underlying data source. Some individual Yesicon
+detail pages returned HTTP 403 during selection; those pages are not claimed to
+have been opened. Local SVG source files, SHA256 hashes and exact per-icon
+Yesicon/API URLs are retained in the development import manifest.
+
+1. Tabler Icons — Paweł Kuna
+   Copyright (c) 2020-2026 Paweł Kuna
+   https://github.com/tabler/tabler-icons
+   https://yesicon.app/zh-Hans/tabler
+   MIT license; full notice in tabler-MIT.txt.
+   Imported icons preserve the original 24-unit geometry, 2-unit round strokes.
+
+2. Fluent UI System Icons — Microsoft Corporation
+   Copyright (c) 2020 Microsoft Corporation
+   https://github.com/microsoft/fluentui-system-icons
+   https://yesicon.app/zh-Hans/fluent/toggle-multiple-24-regular
+   MIT license; full notice in fluent-MIT.txt.
+   Used for the paired-toggle remote controls entry.
+
+3. Material Design Icons — Pictogrammers
+   https://github.com/Templarian/MaterialDesign
+   https://yesicon.app/zh-Hans/mdi
+   Iconify collection metadata declares Apache-2.0. Upstream Pictogrammers
+   license statement is in mdi-Apache-2.0.txt; complete Apache license text is
+   in Apache-2.0-full.txt.
+   Used for volume-high, volume-off, mouse, lock,
+   picture-in-picture-bottom-right, phone-rotate-landscape and table-large.
+
+4. Solar — 480 Design
+   https://www.figma.com/community/file/1166831539721848736
+   https://yesicon.app/zh-Hans/solar/keyboard-linear
+   Creative Commons Attribution 4.0 International (CC BY 4.0)
+   https://creativecommons.org/licenses/by/4.0/
+   Complete legal text in solar-CC-BY-4.0.txt.
+   Used for keyboard-linear (round keyboard with two rows of small round keys).
+
+Changes/adaptations made by CrossDesk:
+- SVG path/line/circle/rect geometry converted to Android VectorDrawable XML.
+- currentColor mapped to white base fill/stroke, tinted at runtime to the UI
+  foreground color; transparent fills remain transparent.
+- Android density-independent viewport retained at 24×24.
+- No claim of endorsement by the original authors, Yesicon or UU Remote.
+
+License texts are packaged locally; the app does not fetch icons at runtime.
+The same license texts and attribution have been added to Android's browsable
+About > Open Source Notices catalog as four separate components:
+Tabler Icons (MIT), Fluent UI System Icons (MIT), Material Design Icons
+(Apache-2.0), and Solar keyboard (CC BY 4.0).

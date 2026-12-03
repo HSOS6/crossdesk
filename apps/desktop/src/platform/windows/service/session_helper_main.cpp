@@ -29,6 +29,7 @@
 #include "rd_log.h"
 #include "session_helper_shared.h"
 #include "secure_text_input.h"
+#include "secure_touch_backend.h"
 #include "secure_desktop_dxgi_capture.h"
 #include "secure_desktop_wgc_capture.h"
 #include "capture_backend_policy.h"
@@ -1976,6 +1977,43 @@ std::vector<uint8_t> HandleSecureInputHelperCommand(
     const std::string& command,
     SecureSharedCaptureState* capture_state,
     const std::shared_ptr<void>& owner_process, DWORD owner_pid) {
+  if (command.rfind(crossdesk::kSecureTouchCommandPrefix, 0) == 0) {
+    // Unlike legacy helper commands, touch accepts only the service broker:
+    // the helper pipe's historical AU ACL alone does not authenticate a broker.
+    HANDLE token = nullptr;
+    BYTE token_user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+    DWORD needed = 0, broker_session = 0xFFFFFFFF;
+    bool broker = owner_process && OpenProcessToken(owner_process.get(), TOKEN_QUERY, &token);
+    if (broker) {
+      broker = GetTokenInformation(token, TokenUser, token_user, sizeof(token_user), &needed) &&
+          IsWellKnownSid(reinterpret_cast<TOKEN_USER*>(token_user)->User.Sid, WinLocalSystemSid) &&
+          ProcessIdToSessionId(owner_pid, &broker_session) && broker_session == 0;
+      CloseHandle(token);
+    }
+    if (!broker) return BuildTextResponseBytes(BuildErrorJson("touch_broker_unauthorized"));
+    const auto json = Json::parse(command.substr(std::strlen(crossdesk::kSecureTouchCommandPrefix)), nullptr, false);
+    crossdesk::SecureTouchRequest request;
+    if (!crossdesk::DecodeSecureTouchRequest(json, request))
+      return BuildTextResponseBytes(BuildErrorJson("invalid_touch_input"));
+    try {
+      const DWORD pid = json.at("owner_pid").get<DWORD>();
+      const auto created = json.at("owner_created").get<uint64_t>();
+      const auto desktop = json.at("desktop").get<std::string>();
+      HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+      std::shared_ptr<void> source(process, [](void* h) { if (h) CloseHandle(h); });
+      FILETIME start{}, end{}, kernel{}, user{};
+      DWORD session = 0xFFFFFFFF, current_session = 0xFFFFFFFF;
+      if (!process || !GetProcessTimes(process,&start,&end,&kernel,&user) ||
+          ((uint64_t(start.dwHighDateTime) << 32) | start.dwLowDateTime) != created ||
+          !ProcessIdToSessionId(pid,&session) || !ProcessIdToSessionId(GetCurrentProcessId(),&current_session) ||
+          session != current_session || WaitForSingleObject(process,0) != WAIT_TIMEOUT)
+        return BuildTextResponseBytes(BuildErrorJson("touch_owner_unavailable"));
+      static crossdesk::SecureTouchBackend backend;
+      return BuildTextResponseBytes(backend.Execute(request,
+          std::to_string(session) + ":" + std::to_string(pid) + ":" + std::to_string(created),
+          source, std::wstring(desktop.begin(),desktop.end())));
+    } catch (...) { return BuildTextResponseBytes(BuildErrorJson("invalid_touch_identity")); }
+  }
   if (command.rfind(crossdesk::kSecureTextInputCommandPrefix, 0) == 0) {
     crossdesk::SecureTextInputRequest request;
     if (!crossdesk::ParseSecureTextInputCommand(command, request))
@@ -2097,7 +2135,7 @@ void HandleSecureInputHelperPipeClient(
     ULONG owner_pid = 0;
     std::shared_ptr<void> owner_process;
     if (GetNamedPipeClientProcessId(pipe, &owner_pid)) {
-      HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, owner_pid);
+      HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, owner_pid);
       if (process) owner_process = std::shared_ptr<void>(process,
           [](void* handle) { CloseHandle(handle); });
     }

@@ -8,11 +8,13 @@
 #define _REMOTE_SESSION_H_
 
 #include <atomic>
+#include "connection_intent.h"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <queue>
@@ -32,6 +34,12 @@
 #include "runtime/net_traffic_stats_cache.h"
 #include "runtime/received_video_stats.h"
 #include "runtime/connection_auth_state.h"
+#include "runtime/reconnect_policy.h"
+#include "runtime/system_operation_state.h"
+#include "runtime/quick_apps_state.h"
+#include "features/terminal/terminal_state.h"
+#include "features/terminal/pty_client_state.h"
+#include "features/terminal/session_client_state.h"
 
 namespace crossdesk {
 class PeerEventHandler;
@@ -142,6 +150,9 @@ struct RemoteSession {
   // Transport callbacks publish changes; the UI thread persists history.
   std::atomic<bool> recent_connection_dirty_{false};
   bool rejoin_ = false;
+  gui_detail::ReconnectPolicy reconnect_policy_;
+  std::atomic<bool> reconnect_pending_{false};
+  std::atomic<bool> reconnect_exhausted_{false};
   bool net_traffic_stats_button_pressed_ = false;
   bool enable_mouse_control_ = true;
   bool mouse_controller_is_started_ = false;
@@ -178,6 +189,7 @@ struct RemoteSession {
       std::make_shared<VideoLatencyStats>();
   std::atomic<bool> frame_dirty_{true};
   std::atomic<bool> last_focused_stream_{false};
+  std::atomic<ConnectionIntent> connection_intent_{ConnectionIntent::Desktop};
   std::atomic<bool> stream_window_open_{true};
   std::string remote_host_name_;
   // Host metadata and dismissal state belong to this connection and are
@@ -194,6 +206,7 @@ struct RemoteSession {
   // Requested and confirmed settings for this remote session only.
   VideoSettings video_settings_{2, 60, 1};
   bool video_settings_supported_ = false;
+  bool high_frame_rate_supported_ = false;
   VideoSettings applied_video_settings_{2, 60, 1, 0, false};
   bool video_settings_pending_ = false;
   bool video_settings_failed_ = false;
@@ -229,6 +242,27 @@ struct RemoteSession {
   std::optional<VideoLatencyStats::Snapshot> video_latency_snapshot_;
   NetTrafficStatsCache net_traffic_stats_;
   ReceivedVideoStats received_video_stats_;
+  // Steady-clock milliseconds of the last transition to Connected; 0 before.
+  // Written by transport callbacks, read by the session clock on the UI thread.
+  std::atomic<int64_t> connected_at_ms_{0};
+  // Host system operations (lock on disconnect, speaker mute, power). The
+  // advertisement and replies arrive on transport callbacks; requests start on
+  // the UI thread.
+  std::mutex terminal_mutex_;
+  terminal::State terminal_;
+  std::mutex pty_mutex_;
+  terminal::pty::ClientState pty_client_;
+#ifdef _WIN32
+  // v3 multi-session terminal: controller-side wire state and the host
+  // advertisement. Operations are serialized by one controller driver.
+  std::mutex sessions_mutex_;
+  terminal::sessions::ClientState sessions_;
+  bool sessions_supported_ = false;
+#endif
+  std::mutex quick_apps_mutex_;
+  quick_apps::State quick_apps_;
+  std::mutex system_operations_mutex_;
+  SystemOperationState system_operations_;
 
   using QueuedFile = FileTransferState::QueuedFile;
   using FileTransferStatus = FileTransferState::FileTransferStatus;

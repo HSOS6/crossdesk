@@ -1,0 +1,74 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "ui_theme.slint";
+import { Icon, Plate } from "uu_kit.slint";
+import { Ico } from "uu_icons.slint";
+import { Btn, BtnOutline, Field } from "primitives.slint";
+export component TerminalWindow inherits Window {
+    title: "远程终端 · " + root.device-name;
+    preferred-width: 880px;
+    preferred-height: 560px;
+    min-width: 640px;
+    min-height: 400px;
+    background: Theme.canvas;
+    in property <string> device-name;
+    in property <string> output;
+    in property <string> status: "正在连接终端…";
+    in property <string> error;
+    in property <bool> ready: false;
+    in property <bool> can-start: false;
+    in property <bool> running: false;
+    in property <bool> truncated: false;
+    in-out property <string> command;
+    callback send(string);
+    callback stop;
+    callback restart;
+    VerticalLayout {
+        padding: 20px; spacing: 12px;
+        HorizontalLayout {
+            height: 32px; spacing: 10px;
+            Icon { source: Ico.terminal; size: 22px; }
+            Text { text: "远程终端"; font-size: 20px; color: Theme.ink; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            BtnOutline { text: "重新连接"; width: 100px; enabled: root.can-start; clicked => { root.restart(); } }
+            BtnOutline { text: "停止"; width: 70px; enabled: root.running; clicked => { root.stop(); } }
+        }
+        Text { text: root.device-name + " · " + root.status; color: Theme.ink-muted; font-size: 12px; }
+        Rectangle {
+            background: #101820; border-radius: 6px;
+            vertical-stretch: 1;
+            ScrollView {
+                x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
+                viewport-width: self.visible-width;
+                viewport-height: max(self.visible-height, transcript.preferred-height);
+                viewport-y: min(0px, self.visible-height - self.viewport-height);
+                horizontal-scrollbar-policy: always-off;
+                transcript := Text {
+                    x: 0px;
+                    y: 0px;
+                    height: self.preferred-height;
+                    width: parent.width;
+                    text: root.output;
+                    vertical-alignment: top;
+                    color: #e8edf2;
+                    font-family: "Consolas";
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if root.truncated: Text { text: "输出过多，已保留最近的内容"; color: Theme.ink-muted; font-size: 12px; }
+        if root.error != "": Text { text: root.error; color: Theme.danger; wrap: word-wrap; font-size: 12px; }
+        HorizontalLayout {
+            height: 34px; spacing: 8px;
+            Field {
+                text <=> root.command;
+                placeholder: "输入命令，按 Enter 发送到被控端";
+                enabled: root.ready;
+                submitted => { if root.ready && root.command != "" { root.send(root.command); root.command = ""; } }
+            }
+            Btn { text: "发送"; width: 80px; enabled: root.ready && root.command != "";
+                clicked => { root.send(root.command); root.command = ""; } }
+        }
+        Text { text: "命令在被控端执行；支持逐行输入，不支持全屏交互程序。关闭窗口会停止进程。"; color: Theme.ink-subtle; font-size: 12px; wrap: word-wrap; }
+    }
+}

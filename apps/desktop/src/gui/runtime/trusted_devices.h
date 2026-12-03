@@ -41,6 +41,12 @@ class TrustedDevices {
                  bool require_existing = false);
   std::string Fingerprint() const;
   const std::string& PublicKey() const { return public_key_; }
+  // Hex-encoded Ed25519 seed used for cloud device-login proofs.
+  std::string SigningKeyHex() const;
+  // Keeps the per-user signing key in sync with the identity that just
+  // authenticated, so install folders that share the stable identity also
+  // share the key bound to it. No-op outside Windows portable installs.
+  void PublishSharedSigningKey();
   // Callers supply a canonical, purpose-specific transcript.
   std::string Sign(std::string_view transcript) const;
   static std::string Fingerprint(const std::string& public_key);

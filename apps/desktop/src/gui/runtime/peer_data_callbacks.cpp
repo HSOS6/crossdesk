@@ -1,6 +1,7 @@
 #include <SDL3/SDL_timer.h>
 
 #include "runtime/peer_event_handler.h"
+#include "runtime/automation_frame_limit.h"
 
 #include <app_version.h>
 #include <remote_action.h>
@@ -138,8 +139,35 @@ void PeerEventHandler::OnReceiveDataBuffer(
       runtime->HandleDeviceTrustMessage(remote_id, handler, data, size)) return;
   const auto viewer = runtime->FindRemoteSession(remote_id);
   if (viewer && viewer->peer_events_.get() != handler) return;
+#ifdef _WIN32
+  if (size >= 4 && std::string_view(data,4) == "PF1:") {
+    if (size > 8400 || source_id != runtime->control_data_label_) return;
+    if (!viewer && runtime->unattended_host_) {
+      if (runtime->TrustedControllerAllowed(remote_id) && runtime->IsAuthorizedController(remote_id))
+        runtime->ForwardUserSessionData(remote_id, source_id, data, size, true);
+      return;
+    }
+    ControllerTransportEpochs::Lease lease;
+    if (!viewer) {
+      if (!runtime->TrustedControllerAllowed(remote_id) || !runtime->IsAuthorizedController(remote_id)) return;
+      std::lock_guard lock(runtime->automation_mutex_);
+      lease = runtime->controller_transport_epochs_.Current(remote_id);
+      if (!lease) return;
+    } else if (viewer->closing_) return;
+    std::lock_guard lock(runtime->port_frames_mutex_);
+    if (runtime->port_frames_.size() < 64) runtime->port_frames_.push_back(
+        {remote_id, std::string(data+4,size-4), viewer, lease, viewer ? viewer->connected_at_ms_.load() : 0});
+    return;
+  }
+#endif
   if (!viewer) {
     const bool trusted = runtime->TrustedControllerAllowed(remote_id);
+    // Relative input is user-desktop-only. Never forward it to the SYSTEM host
+    // or its secure-desktop IPC route, including before ordinary action parsing.
+    if (runtime->unattended_host_) {
+      const auto header = nlohmann::json::parse(std::string(data, size), nullptr, false);
+      if (header.is_object() && header.value("type", nlohmann::json{}) == 17) return;
+    }
 #ifdef _WIN32
     if (runtime->unattended_host_ &&
         runtime->ForwardUserSessionData(remote_id, source_id, data, size, trusted)) return;
@@ -191,12 +219,71 @@ void PeerEventHandler::OnReceiveDataBuffer(
   const std::string wire_id = handler->WireId(remote_id);
   MiniRtcPeerPtr* bound_peer =
       handler->IsDirect() ? handler->DirectPeer() : runtime->peer_;
+  if (OversizedAutomationFrame(std::string_view(data, size))) return;
   std::string json_str(data, size);
   if (json_str.find("\"automation\"") != std::string::npos) {
     const auto request = nlohmann::json::parse(json_str, nullptr, false);
     if (request.is_object() && request.value("type", nlohmann::json{}) == "automation") {
       if (source_id == runtime->control_data_label_ && runtime->IsAuthorizedController(remote_id))
         runtime->HandleAutomation(remote_id, request);
+      return;
+    }
+  }
+  if (viewer && source_id == viewer->control_data_label_ &&
+      json_str.size() <= terminal::pty::kMaxWire &&
+      json_str.find("\"automation_result\"") != std::string::npos) {
+    const auto reply = nlohmann::json::parse(json_str, nullptr, false);
+    if (reply.is_object() && reply.value("type", nlohmann::json{}) == "automation_result") {
+      std::lock_guard lock(viewer->pty_mutex_);
+      if (viewer == runtime->FindRemoteSession(remote_id) && !viewer->closing_ &&
+          viewer->pty_client_.stamp == static_cast<uint64_t>(viewer->connected_at_ms_.load()) &&
+          viewer->pty_client_.Complete(reply)) return;
+    }
+  }
+#ifdef _WIN32
+  if (viewer && source_id == viewer->control_data_label_ &&
+      json_str.size() <= 200000 &&
+      json_str.find("\"automation_result\"") != std::string::npos) {
+    const auto reply = nlohmann::json::parse(json_str, nullptr, false);
+    if (reply.is_object() && reply.value("type", nlohmann::json{}) == "automation_result") {
+      std::lock_guard lock(viewer->sessions_mutex_);
+      if (viewer == runtime->FindRemoteSession(remote_id) && !viewer->closing_ &&
+          viewer->sessions_.transport_stamp() ==
+              static_cast<uint64_t>(viewer->connected_at_ms_.load()) &&
+          viewer->sessions_.HandleReply(reply)) return;
+    }
+  }
+#endif
+  if (viewer && source_id == viewer->control_data_label_ &&
+      json_str.size() <= quick_apps::kMaxReplyBytes &&
+      json_str.find("\"automation_result\"") != std::string::npos) {
+    const auto reply = nlohmann::json::parse(json_str, nullptr, false);
+    if (reply.is_object() && reply.value("type", nlohmann::json{}) == "automation_result") {
+      std::lock_guard lock(viewer->quick_apps_mutex_);
+      if (viewer->quick_apps_.transport_stamp == viewer->connected_at_ms_.load() &&
+          viewer->quick_apps_.Complete(reply)) return;
+    }
+  }
+  if (viewer && source_id == viewer->control_data_label_ && json_str.size() <= 65536 &&
+      json_str.find("\"automation_result\"") != std::string::npos) {
+    const auto reply = nlohmann::json::parse(json_str, nullptr, false);
+    if (reply.is_object() && reply.value("type", nlohmann::json{}) == "automation_result") {
+      std::lock_guard lock(viewer->terminal_mutex_);
+      if (viewer->terminal_.Complete(reply)) return;
+    }
+  }
+  if (json_str.size() <= 4096 &&
+      json_str.find("\"automation_result\"") != std::string::npos) {
+    const auto reply = nlohmann::json::parse(json_str, nullptr, false);
+    if (reply.is_object() &&
+        reply.value("type", nlohmann::json{}) == "automation_result") {
+      // Only a session this device controls has requests to answer, and only
+      // on the reliable control stream they were sent on. The state matches
+      // the reply to a pending ID and reads nothing but booleans from it.
+      if (viewer && source_id == viewer->control_data_label_) {
+        std::lock_guard lock(viewer->system_operations_mutex_);
+        viewer->system_operations_.Complete(reply);
+      }
       return;
     }
   }
@@ -217,10 +304,16 @@ void PeerEventHandler::OnReceiveDataBuffer(
       return;  // The persistent host has already applied/acknowledged this.
     }
     const auto previous = runtime->preview_subscriptions_.Get(remote_id);
-    bool accepted = true;
+    // Preview frame_rate shares the interactive encoder limit, but preview
+    // subscriptions are not part of SessionDeviceManager's live capture-rate
+    // aggregation. Keep >60 disabled here rather than acknowledge an encoder
+    // rate that the shared preview source has not been switched to.
+    constexpr bool kPreviewCaptureHighFrameRateIntegrated = false;
+    bool accepted = subscription->frame_rate <= 60 ||
+                    kPreviewCaptureHighFrameRateIntegrated;
     // Apply encoder quality to this controller only; other controllers retain
     // their own demand. MiniRTC owns per-peer video/audio pause state.
-    if (!previous || subscription->IsNewerThan(*previous)) {
+    if (accepted && (!previous || subscription->IsNewerThan(*previous))) {
       if (subscription->fps > 0)
         accepted = MiniRtcUpdateVideoSettings(
                        bound_peer, wire_id.data(), wire_id.size(),
@@ -295,7 +388,7 @@ void PeerEventHandler::OnReceiveDataBuffer(
         props->connection_status_ == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
       std::lock_guard lock(props->display_resolution_mutex_);
       if (props->display_resolution_.Complete(remote_action.resolution_change,
-              std::move(remote_action.display_resolutions)) &&
+              std::move(remote_action.display_resolutions)) && props->display_resolution_.remember_request &&
           !runtime->remote_resolutions_.Remember(props->device_preference_key_,
               {remote_action.resolution_change.display_key,
                remote_action.resolution_change.resolution}))
@@ -350,11 +443,24 @@ void PeerEventHandler::OnReceiveDataBuffer(
         !runtime->IsAuthorizedController(remote_id))
       return;
     const auto& settings = remote_action.vs;
+    // Reject high-rate requests unless the live capture backend can provide
+    // the requested cadence. MiniRTC still validates/initializes the encoder
+    // per peer and only returns success when that encoder accepts the rate.
+    bool capture_rate_supported = settings.frame_rate <= 60;
+#ifdef _WIN32
+    if (!capture_rate_supported)
+      capture_rate_supported =
+          runtime->devices_.SupportsCaptureFrameRate(settings.frame_rate);
+#endif
     remote_action.vs.accepted =
-        MiniRtcUpdateVideoSettings(
+        capture_rate_supported && MiniRtcUpdateVideoSettings(
             bound_peer, wire_id.data(), wire_id.size(),
             static_cast<MiniRtcVideoQuality>(settings.quality), settings.frame_rate,
             static_cast<MiniRtcVideoDegradationPreference>(settings.preference)) == 0;
+#ifdef _WIN32
+    if (remote_action.vs.accepted && settings.frame_rate > 60)
+      runtime->devices_.SetControllerFrameRate(remote_id, settings.frame_rate, true);
+#endif
     LOG_INFO(
         "Video settings: source={} request={} quality={} fps={} preference={} "
         "accepted={}",
@@ -398,6 +504,46 @@ void PeerEventHandler::OnReceiveDataBuffer(
   }
   if (RemoteInputDispatcher::Accepts(remote_action)) {
     if (!runtime->IsAuthorizedController(remote_id)) return;
+    if (remote_action.type == ControlType::touch) {
+#ifdef _WIN32
+      auto source = runtime->ControllerEvents(remote_id);
+      std::unique_lock lock(runtime->touch_transport_mutex_);
+      auto& transport = runtime->touch_transport_[remote_id];
+      const char* rejected = source_id != runtime->mouse_label_ ? "WRONG_CHANNEL" :
+          (!source || source.get() != handler) ? "SOURCE_MISMATCH" :
+          transport.closing ? "TRANSPORT_CLOSING" :
+          !transport.epoch ? "TRANSPORT_NOT_ADMITTED" :
+          transport.source.lock() != source ? "SOURCE_CHANGED" : nullptr;
+      if (rejected) {
+        const bool diagnose = transport.Diagnose();
+        if (diagnose) LOG_WARN("Authorized touch ignored: reason={}, epoch={}, seq={}, closing={}",
+            rejected, transport.epoch, remote_action.touch.seq, transport.closing);
+        const bool notify = diagnose && source && source.get() == handler &&
+            source_id == runtime->mouse_label_ && !transport.closing && !transport.epoch;
+        lock.unlock();
+        if (notify && runtime->IsAuthorizedController(remote_id)) {
+          const auto reply = nlohmann::json{{"type","touch_input_status"},{"version",1},
+              {"seq",remote_action.touch.seq},{"accepted",false},{"error","TOUCH_INPUT_UNAVAILABLE"},
+              {"win32_error",ERROR_INVALID_STATE}}.dump();
+          runtime->SendControllerData(remote_id,reply.data(),reply.size(),runtime->control_data_label_.c_str());
+        }
+        return;
+      }
+      remote_action.local_transport_epoch = transport.epoch;
+#else
+      return;
+#endif
+    }
+    if (remote_action.type == ControlType::relative_mouse) {
+#ifdef _WIN32
+      const bool release = remote_action.rm.flag == MouseFlag::left_up ||
+          remote_action.rm.flag == MouseFlag::right_up || remote_action.rm.flag == MouseFlag::middle_up;
+      if (runtime->unattended_host_ || (!release && !RemoteSystemUserContext()) ||
+          source_id != runtime->mouse_label_) return;
+#else
+      return;
+#endif
+    }
     if (remote_action.type == ControlType::text_input &&
         source_id != runtime->keyboard_label_) return;
     if (runtime->remote_input_.Push(remote_id, remote_action) ==
@@ -495,6 +641,35 @@ void PeerEventHandler::OnReceiveDataBuffer(
         props->display_resolution_.displays = std::move(remote_action.display_resolutions);
       }
       if (props && source_id == props->control_data_label_) {
+        // System operations ride in host_info as an extension the action
+        // parser does not model. A host that omits it supports none.
+        const auto extension =
+            json_str.find("\"supports_system_operations\"") != std::string::npos
+                ? nlohmann::json::parse(json_str, nullptr, false)
+                : nlohmann::json{};
+        std::lock_guard lock(props->system_operations_mutex_);
+        props->system_operations_.ApplyAdvertisement(extension);
+        {
+          const auto info = nlohmann::json::parse(json_str, nullptr, false);
+          {
+            std::lock_guard pty_lock(props->pty_mutex_);
+            props->pty_client_.supported = info.is_object() && info.contains("host_info") &&
+                info["host_info"].is_object() && info["host_info"].value("terminal_pty_version", nlohmann::json{}) == 2;
+          }
+          std::lock_guard terminal_lock(props->terminal_mutex_);
+          props->terminal_.supported = info.is_object() && info.contains("host_info") &&
+              info["host_info"].is_object() && info["host_info"].value("terminal_version", nlohmann::json{}) == 1;
+#ifdef _WIN32
+          {
+            std::lock_guard sessions_lock(props->sessions_mutex_);
+            props->sessions_supported_ = info.is_object() && info.contains("host_info") &&
+                info["host_info"].is_object() &&
+                info["host_info"].value("terminal_sessions_version", nlohmann::json{}) == 3;
+          }
+#endif
+        }
+      }
+      if (props && source_id == props->control_data_label_) {
         std::lock_guard lock(props->remote_version_mutex_);
         props->remote_host_info_received_ = true;
         props->remote_platform_ = remote_action.i.platform;
@@ -515,6 +690,11 @@ void PeerEventHandler::OnReceiveDataBuffer(
         props->preview_bandwidth_supported_ = remote_action.i.supports_deskhub_bandwidth;
         props->video_settings_supported_ =
             remote_action.i.supports_video_settings;
+        props->high_frame_rate_supported_ = remote_action.i.supports_high_frame_rate;
+        if (!props->high_frame_rate_supported_) {
+          props->video_settings_.frame_rate = std::min(60, props->video_settings_.frame_rate);
+          props->applied_video_settings_.frame_rate = std::min(60, props->applied_video_settings_.frame_rate);
+        }
         if (first_advertisement && props->video_settings_supported_) {
           RemoteAction settings{};
           settings.type = ControlType::video_settings;
@@ -599,6 +779,138 @@ void PeerEventHandler::OnReceiveDataBuffer(
 InputOutcome GuiRuntime::ApplyRemoteInput(const std::string& remote_id,
                                   const RemoteAction& remote_action) {
   if (!IsAuthorizedController(remote_id)) return InputOutcome::ignored;
+#ifdef _WIN32
+  if (remote_action.type == ControlType::touch) {
+    std::string owner;
+    const auto current_source = ControllerEvents(remote_id);
+    const auto& frame = remote_action.touch;
+    TouchGeometry geometry{}; geometry.display_id = frame.display_id;
+    const auto displays = devices_.display_info_list();
+    if (frame.display_id < 0 || frame.display_id >= int(displays.size())) {
+      const auto reply=nlohmann::json{{"type","touch_input_status"},{"version",1},{"seq",frame.seq},{"accepted",false},{"error","DISPLAY_UNAVAILABLE"}}.dump();
+      SendControllerData(remote_id,reply.data(),reply.size(),control_data_label_.c_str());
+      return InputOutcome::failed;
+    }
+    const auto& selected_geometry=displays[frame.display_id];
+    geometry.left=selected_geometry.left;geometry.top=selected_geometry.top;
+    geometry.width=selected_geometry.width;geometry.height=selected_geometry.height;
+    if (geometry.width<=0||geometry.height<=0) return InputOutcome::failed;
+    // Serialize the full side effect with transport invalidation and cleanup.
+    std::unique_lock touch_execution(touch_transport_mutex_);
+    {
+      const auto current = touch_transport_.find(remote_id);
+      auto& diagnostic = touch_transport_[remote_id];
+      const auto ignored = [&](const char* reason) {
+        if (diagnostic.Diagnose()) LOG_WARN("Authorized touch ignored: reason={}, epoch={}, queued_epoch={}, seq={}, closing={}",
+            reason, diagnostic.epoch, remote_action.local_transport_epoch, frame.seq, diagnostic.closing);
+        return InputOutcome::ignored;
+      };
+      if (current == touch_transport_.end() || !current->second.Matches(current_source, remote_action.local_transport_epoch))
+        return ignored(current == touch_transport_.end() ? "TRANSPORT_MISSING" :
+            current->second.closing ? "TRANSPORT_CLOSING" :
+            current->second.epoch != remote_action.local_transport_epoch ? "EPOCH_MISMATCH" : "SOURCE_MISMATCH");
+      if (!touch_exclusive_controller_.empty() && touch_exclusive_controller_ != remote_id) {
+        const bool notify = diagnostic.Diagnose();
+        if (notify) LOG_WARN("Authorized touch ignored: reason=OWNER_BUSY, epoch={}, seq={}", diagnostic.epoch, frame.seq);
+        touch_execution.unlock();
+        if (notify && IsAuthorizedController(remote_id)) {
+          const auto reply = nlohmann::json{{"type","touch_input_status"},{"version",1},{"seq",frame.seq},
+              {"accepted",false},{"error","TOUCH_INPUT_UNAVAILABLE"},{"win32_error",ERROR_BUSY}}.dump();
+          SendControllerData(remote_id,reply.data(),reply.size(),control_data_label_.c_str());
+        }
+        return InputOutcome::ignored;
+      }
+      owner = remote_id + "#touch#" + std::to_string(current->second.epoch);
+      const auto old = touch_owner_keys_.find(remote_id);
+      if (old != touch_owner_keys_.end() && old->second != owner) {
+        if (!remote_touch_.Release(old->second)) return InputOutcome::failed;
+        if (touch_service_routes_[old->second]) {
+          const auto released = nlohmann::json::parse(devices_.ReleaseServiceTouch(old->second),nullptr,false);
+          if (!released.is_object() || !released.value("ok",false)) return InputOutcome::failed;
+        }
+        touch_service_routes_.erase(old->second); touch_route_sequences_.erase(old->second);
+      }
+      touch_owner_keys_[remote_id] = owner;
+    }
+    bool service_route;
+    {
+      const auto sequence = touch_route_sequences_.find(owner);
+      if (sequence != touch_route_sequences_.end() && int32_t(frame.seq-sequence->second)<=0) {
+        auto& transport = touch_transport_[remote_id];
+        if (transport.Diagnose()) LOG_WARN("Authorized touch ignored: reason=STALE_SEQUENCE, epoch={}, seq={}, last_seq={}",
+            transport.epoch, frame.seq, sequence->second);
+        return InputOutcome::ignored;
+      }
+      touch_route_sequences_[owner] = frame.seq;
+      auto route = touch_service_routes_.find(owner);
+      const bool starts = !frame.cancel && touch_exclusive_controller_.empty() &&
+          std::all_of(frame.contacts.begin(),frame.contacts.end(),[](const auto& c) { return c.phase == TouchPhase::down; });
+      if (route == touch_service_routes_.end() || starts) {
+        // Route is fixed for a gesture; never splice an existing contact across
+        // desktops. A new all-DOWN gesture may select the authorized helper.
+        if (route != touch_service_routes_.end() && starts) {
+          if (route->second) {
+            const auto released = nlohmann::json::parse(devices_.ReleaseServiceTouch(owner),nullptr,false);
+            if (!released.is_object() || !released.value("ok",false)) return InputOutcome::failed;
+          } else if (!remote_touch_.Release(owner)) return InputOutcome::failed;
+        }
+        touch_service_routes_[owner] = unattended_host_ || !RemoteSystemUserContext();
+      }
+      service_route = touch_service_routes_[owner];
+    }
+    const bool ending = frame.cancel || std::all_of(frame.contacts.begin(),frame.contacts.end(),[](const auto& c) { return c.phase == TouchPhase::up; });
+    if (!ending) touch_exclusive_controller_ = remote_id;
+    bool applied = false;
+    uint32_t touch_error = 0;
+    if (service_route) {
+      const auto result = nlohmann::json::parse(devices_.SendServiceTouchCommand(owner,frame,geometry),nullptr,false);
+      applied = result.is_object() && result.value("ok",false);
+      if(result.is_object()&&result.contains("win32_error")&&result["win32_error"].is_number_integer()){
+        const auto code=result["win32_error"].get<int64_t>();if(code>=0&&code<=UINT32_MAX)touch_error=uint32_t(code);
+      }
+    } else {applied = remote_touch_.Apply(owner, frame, geometry);touch_error=remote_touch_.LastErrorCode();}
+    if (applied && (ending || frame.cancel) && touch_exclusive_controller_ == remote_id) touch_exclusive_controller_.clear();
+    touch_execution.unlock();
+    if (!applied || ending || frame.cancel) {
+      const auto reply = nlohmann::json{{"type", "touch_input_status"}, {"version", 1},
+          {"seq", frame.seq}, {"accepted", applied}, {"error", applied ? "" : "TOUCH_INPUT_UNAVAILABLE"},
+          {"win32_error", touch_error}, {"route",service_route?"service":"local"}}.dump();
+      SendControllerData(remote_id,reply.data(),reply.size(),control_data_label_.c_str());
+    }
+    return applied ? InputOutcome::applied : InputOutcome::failed;
+  }
+#endif
+  if (remote_action.type == ControlType::display_id) {
+#ifdef _WIN32
+    if (!ReleaseRemoteTouch(remote_id) || !remote_touch_.CancelAll()) return InputOutcome::failed;
+#endif
+  }
+  if (remote_action.type == ControlType::relative_mouse) {
+#ifdef _WIN32
+    if (unattended_host_ || !ValidRelativeMouse(remote_action.rm)) return InputOutcome::ignored;
+    const auto flag = remote_action.rm.flag;
+    const unsigned release_mask = flag == MouseFlag::left_up ? 1 :
+        flag == MouseFlag::right_up ? 2 : flag == MouseFlag::middle_up ? 4 : 0;
+    // Always handle up through targeted ownership cleanup. A desktop transition
+    // between checks cannot silently drop it, and this path never moves the
+    // cursor or releases another controller's button.
+    if (release_mask)
+      return devices_.ReleaseRemoteMouseButtons(remote_id, release_mask)
+          ? InputOutcome::applied : InputOutcome::failed;
+    if (!RemoteSystemUserContext()) return InputOutcome::ignored;
+    // Absolute input suppresses cursor-position echoes because the sender has
+    // an optimistic local position. Relative clients require authoritative OS
+    // cursor feedback instead, including when switching from absolute mode.
+    {
+      std::lock_guard lock(remote_pointer_input_mutex_);
+      last_remote_pointer_input_time_.erase(remote_id);
+    }
+    return devices_.ApplyRemoteMouse(remote_id, remote_action.rm.flag,
+        [this, &remote_action] { return InjectRemoteMouse(remote_action, selected_display_.load()); });
+#else
+    return InputOutcome::ignored;
+#endif
+  }
   if (remote_action.type == ControlType::text_input) {
     return keyboard_.ApplyRemoteText(remote_id, remote_action.text);
   }
@@ -673,6 +985,11 @@ InputOutcome GuiRuntime::ApplyRemoteInput(const std::string& remote_id,
 InputOutcome GuiRuntime::InjectRemoteMouse(const RemoteAction& remote_action,
                                           int display) {
 #if _WIN32
+  if (remote_action.type == ControlType::relative_mouse) {
+    if (unattended_host_ || !RemoteSystemUserContext()) return InputOutcome::ignored;
+    return devices_.SendMouseCommand(remote_action, display)
+        ? InputOutcome::applied : InputOutcome::failed;
+  }
   if (is_server_mode_) {
     static const bool process_elevated = IsAdministratorProcess();
     std::string response;

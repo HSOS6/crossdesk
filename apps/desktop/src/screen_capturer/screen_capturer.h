@@ -49,6 +49,9 @@ class ScreenCapturer {
   // Append virtual methods to preserve existing WGC plugin vtable slots.
   // Backends without index reporting retain the default primary index.
   virtual int GetCurrentMonitorIndex() const { return 0; }
+  // Live capture pacing update. Backends may reject unsupported rates.
+  virtual bool SetFrameRate(int fps) { (void)fps; return false; }
+  virtual bool SupportsFrameRate(int fps) const { return fps <= 60; }
 };
 }  // namespace crossdesk
 #endif

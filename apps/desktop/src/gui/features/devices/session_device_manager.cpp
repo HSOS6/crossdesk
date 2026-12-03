@@ -26,6 +26,7 @@
 #include <nlohmann/json.hpp>
 #include "platform/windows/screen_capturer/screen_capturer_win.h"
 #include "service_host.h"
+#include "secure_touch_protocol.h"
 #endif
 
 namespace crossdesk {
@@ -187,7 +188,7 @@ int SessionDeviceManager::InitializeScreenCapturer() {
   // Keep the shared source ready for either live rate. MiniRTC admits 30/60
   // frames independently per viewer, so switching never restarts native
   // capture.
-  const int fps = 60;
+  const int fps = capture_frame_rate_.load(std::memory_order_relaxed);
   LOG_INFO("Init screen capturer with {} fps", fps);
   SetDisplayInfoList({});
   registered_display_stream_count_ = 0;
@@ -195,7 +196,7 @@ int SessionDeviceManager::InitializeScreenCapturer() {
   invalid_video_stream_id_logged_ = false;
 
   const int init_ret = screen_capturer_->Init(
-      fps, [this, fps](unsigned char *data, int size, int width, int height,
+      fps, [this](unsigned char *data, int size, int width, int height,
                        const char *display_name,
                        const MiniRtcNativeVideoFrame *native_frame) {
         const auto now_time = std::chrono::steady_clock::now();
@@ -205,6 +206,7 @@ int SessionDeviceManager::InitializeScreenCapturer() {
         from_secure_desktop =
             ScreenCapturerWin::CurrentFrameIsFromSecureDesktop();
 #endif
+        const int fps = capture_frame_rate_.load(std::memory_order_relaxed);
         const uint64_t capture_generation =
             RecordCaptureCadence(now_time, fps, from_secure_desktop);
         if (!ShouldSendCapturedFrame(now_time, fps)) {
@@ -412,6 +414,28 @@ unsigned SessionDeviceManager::ReleaseMouseButtonMask(unsigned mask) {
 }
 
 #ifdef _WIN32
+std::string SessionDeviceManager::SendServiceTouchCommand(
+    const std::string& controller_id, const TouchFrame& frame,
+    const TouchGeometry& geometry) {
+  const auto response = QueryCrossDeskService(std::string(kSecureTouchCommandPrefix) +
+      EncodeSecureTouchRequest({"frame",controller_id,frame,geometry}).dump(),1000);
+  const auto result = nlohmann::json::parse(response, nullptr, false);
+  if (!result.is_object() || !result.value("ok", false)) {
+    // No coordinates, contacts, or remote identity in this diagnostic. Keep the
+    // service's original Win32 error so a field failure is actionable.
+    LOG_WARN("Service touch rejected: seq={}, display={}, response={}",
+             frame.seq, frame.display_id, response);
+  }
+  return response;
+}
+std::string SessionDeviceManager::ReleaseServiceTouch(const std::string& controller_id) {
+  return QueryCrossDeskService(std::string(kSecureTouchCommandPrefix) +
+      EncodeSecureTouchRequest({"release",controller_id,{},{}}).dump(),1000);
+}
+std::string SessionDeviceManager::QueryServiceTouchSupport() {
+  return QueryCrossDeskService(std::string(kSecureTouchCommandPrefix) +
+      EncodeSecureTouchRequest({"query","",{},{}}).dump(),1000);
+}
 std::string SessionDeviceManager::SendServiceMouseCommand(int x, int y,
                                                          int wheel, int flag) {
   std::lock_guard lock(service_mouse_mutex_);
@@ -545,6 +569,7 @@ int SessionDeviceManager::StopMouseController(bool force) {
 
 int SessionDeviceManager::StartKeyboardCapturer() {
   captured_keyboard_inputs_.Clear();
+  captured_hotkeys_.Reset();
   owner_.keyboard_capturer_uses_window_events_ = false;
 #if defined(_WIN32) || defined(__OHOS__)
   next_keyboard_capture_retry_ =
@@ -603,6 +628,7 @@ int SessionDeviceManager::StopKeyboardCapturer() {
   owner_.keyboard_capturer_is_started_ = false;
   if (keyboard_capturer_) keyboard_capturer_->Unhook();
   captured_keyboard_inputs_.Clear();
+  captured_hotkeys_.Reset();
   if (owner_.keyboard_capturer_uses_window_events_) {
     owner_.keyboard_capturer_uses_window_events_ = false;
     LOG_INFO("Stop keyboard capturer with Slint keyboard backend");
@@ -689,6 +715,20 @@ void SessionDeviceManager::ClearAudio(const std::string& remote_id) {
   if (output_streams_.empty()) DestroyAudioOutput();
 }
 
+void SessionDeviceManager::SetAudioGain(const std::string& remote_id, float gain) {
+  if (!(gain >= 0.0f)) gain = 0.0f;  // Also rejects NaN.
+  if (gain > 1.0f) gain = 1.0f;
+  output_gains_[remote_id] = gain;
+  const auto found = output_streams_.find(remote_id);
+  if (found != output_streams_.end() &&
+      !SDL_SetAudioStreamGain(found->second, gain))
+    LOG_WARN("Failed to set playback gain: {}", SDL_GetError());
+}
+
+void SessionDeviceManager::ForgetAudioGain(const std::string& remote_id) {
+  output_gains_.erase(remote_id);
+}
+
 void SessionDeviceManager::PushAudio(const std::string& remote_id,
                                      const char *data, size_t size) {
   if (!data || size == 0 || owner_.unattended_host_) return;
@@ -711,12 +751,67 @@ void SessionDeviceManager::PushAudio(const std::string& remote_id,
       if (output_streams_.empty()) DestroyAudioOutput();
       return;
     }
+    if (const auto gain = output_gains_.find(remote_id); gain != output_gains_.end())
+      SDL_SetAudioStreamGain(stream, gain->second);
     found = output_streams_.emplace(remote_id, stream).first;
   }
   if (!SDL_PutAudioStreamData(found->second, data, static_cast<int>(size))) {
     LOG_ERROR("Failed to push audio data: {}", SDL_GetError());
     ClearAudio(remote_id);
   }
+}
+
+int SessionDeviceManager::RequestedCaptureFrameRate(
+    const std::vector<std::string>& controllers) const {
+  int requested = 60;
+  for (const auto& id : controllers) {
+    const auto session = owner_.FindRemoteSession(id);
+    if (!session) continue;
+    std::lock_guard lock(session->video_settings_mutex_);
+    if (session->video_settings_supported_)
+      requested = (std::max)(requested, session->video_settings_.frame_rate);
+  }
+  return requested;
+}
+
+#ifdef _WIN32
+bool SessionDeviceManager::SupportsCaptureFrameRate(int fps) const {
+  const auto* windows = dynamic_cast<const ScreenCapturerWin*>(screen_capturer_);
+  return windows && windows->SupportsFrameRate(fps);
+}
+
+bool SessionDeviceManager::SupportsHighFrameRateCapture() const {
+  const auto* windows = dynamic_cast<const ScreenCapturerWin*>(screen_capturer_);
+  // HostInfo has a single high-rate capability bit rather than a per-rate
+  // maximum. Keep it conservative and advertise only when both exposed high
+  // presets can be captured; exact per-request gating is still applied below.
+  return windows && windows->SupportsFrameRate(120) &&
+         windows->SupportsFrameRate(144);
+}
+
+void SessionDeviceManager::SetControllerFrameRate(
+    const std::string& remote_id, int fps, bool accepted) {
+  if (auto session = owner_.FindRemoteSession(remote_id)) {
+    std::lock_guard lock(session->video_settings_mutex_);
+    session->video_settings_.frame_rate = accepted ? fps : 60;
+    session->applied_video_settings_.frame_rate = accepted ? fps : 60;
+  }
+}
+#endif
+
+void SessionDeviceManager::UpdateCaptureFrameRate(
+    const std::vector<std::string>& controllers) {
+#ifdef _WIN32
+  const int desired = RequestedCaptureFrameRate(controllers);
+  auto* windows = dynamic_cast<ScreenCapturerWin*>(screen_capturer_);
+  const int effective = windows && windows->SupportsFrameRate(desired) ? desired : 60;
+  if (effective == capture_frame_rate_.load(std::memory_order_relaxed)) return;
+  if (windows && windows->SetFrameRate(effective)) {
+    capture_frame_rate_.store(effective, std::memory_order_relaxed);
+    next_frame_deadline_ = {};
+    LOG_INFO("Windows capture frame rate changed to {} fps", effective);
+  }
+#endif
 }
 
 void SessionDeviceManager::UpdateInteractions() {
@@ -740,6 +835,9 @@ void SessionDeviceManager::UpdateInteractions() {
     std::erase_if(controllers, [](const auto& id) { return id.rfind("lan/", 0) != 0; });
   }
   bool capture_needed = !controllers.empty();
+#ifdef _WIN32
+  UpdateCaptureFrameRate(controllers);
+#endif
 #if defined(__linux__) && !defined(__OHOS__)
   // Preserve a running Wayland portal across reconnects.
   capture_needed = capture_needed || (owner_.screen_capturer_is_started_ && IsWaylandSession());
@@ -833,14 +931,45 @@ void SessionDeviceManager::UpdateInteractions() {
 }
 
 void SessionDeviceManager::DrainCapturedKeyboardInput() {
-  const auto inputs = captured_keyboard_inputs_.Drain();
+  auto inputs = captured_keyboard_inputs_.Drain();
   if (owner_.privacy_.Snapshot().input_blocked) return;
   if (inputs.resync) {
     LOG_WARN("Captured keyboard queue overflow; reconciling pressed keys");
+    // A chord key that is still held stays local; everything else restarts
+    // from the authoritative pressed set.
+    for (auto it = inputs.pressed.begin(); it != inputs.pressed.end();) {
+      if (captured_hotkeys_.Holding(it->first)) it = inputs.pressed.erase(it);
+      else ++it;
+    }
+    captured_hotkeys_.Reset();
+    for (const auto& [key_code, _] : inputs.pressed)
+      captured_hotkeys_.Feed(key_code, true, false);
     owner_.keyboard_.RecoverCapturedState(inputs.pressed);
     return;
   }
+  // The hook swallows every key while the stream has focus, so the session's
+  // own chords are recognised here, on the UI thread, before forwarding. The
+  // key that completes a chord (and its repeats and release) never reaches the
+  // peer; the application shell runs the action later in the same tick.
+  const bool hotkeys = owner_.config_center_->IsRemoteHotkeysEnabled();
   for (const KeyboardInput &input : inputs.events) {
+    const auto hotkey =
+        captured_hotkeys_.Feed(input.key_code, input.is_down, hotkeys);
+    if (hotkey.action != SessionHotkey::none) {
+      if (owner_.pending_session_hotkeys_.size() < 16)
+        owner_.pending_session_hotkeys_.push_back(hotkey.action);
+      bool windows_host = false;
+      if (const auto session = owner_.FindRemoteSession(owner_.controlled_remote_id_)) {
+        std::lock_guard lock(session->remote_version_mutex_);
+        windows_host = session->remote_platform_ == HostPlatform::Windows;
+      }
+      if (windows_host) {
+        // Before the modifier releases that follow in this stream.
+        owner_.keyboard_.SendKeyCommand(kSessionHotkeyMaskVirtualKey, true);
+        owner_.keyboard_.SendKeyCommand(kSessionHotkeyMaskVirtualKey, false);
+      }
+    }
+    if (hotkey.consumed) continue;
     owner_.keyboard_.SendKeyCommand(input.key_code, input.is_down,
                                     input.scan_code, input.extended);
   }

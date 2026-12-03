@@ -9,6 +9,7 @@
 #include "interactive_desktop.h"
 #include "localization.h"
 #include "rd_log.h"
+#include "runtime/user_session_tool_route.h"
 #include "platform/windows/screen_capturer/dxgi_cursor_state.h"
 
 namespace crossdesk {
@@ -37,13 +38,13 @@ bool GuiRuntime::ForwardUserSessionData(const std::string& id,
   const bool user_stream = stream == file_label_ || stream == file_feedback_label_ ||
       stream == clipboard_label_ || stream == web_clipboard::kStream ||
       stream == kClipboardFilesStream;
-  Json action;
-  if ((stream == control_data_label_ || stream == kWebControlStream) && size <= 65536)
-    action = Json::parse(data, data + size, nullptr, false);
+  auto route = ClassifyUserSessionToolControl(std::string_view(data, size),
+      stream == control_data_label_, stream == kWebControlStream);
+  auto& action = route.action;
   const auto type = action.is_object() ? action.value("type", Json{}) : Json{};
   const bool host_info = type == static_cast<int>(ControlType::host_infomation);
   const bool preview = type == "deskhub_preview";
-  const bool user_control = type == "file_browser" ||
+  const bool user_control = route.IsTool() || type == "file_browser" ||
       type == static_cast<int>(ControlType::privacy_command);
   const bool audio = type == static_cast<int>(ControlType::audio_capture);
   uint64_t epoch = 0;
@@ -83,18 +84,29 @@ bool GuiRuntime::ForwardUserSessionData(const std::string& id,
 void GuiRuntime::PublishLocalHostStatus() {
   if (!local_host_ || !local_gui_ready_) return;
   Json controllers = Json::object();
-  for (const auto& id : ConnectedControllers()) {
-    if (!IsAuthorizedController(id)) continue;
-    Json info;
-    {
-      std::lock_guard lock(local_host_state_mutex_);
+  std::set<std::string> authorized;
+  for (const auto& id : ConnectedControllers())
+    if (IsAuthorizedController(id)) authorized.insert(id);
+  uint64_t watermark = 0;
+  {
+    std::lock_guard lock(local_host_state_mutex_);
+    watermark = next_controller_epoch_;
+    // Epoch assignment precedes Connected. Do not claim a snapshot covers an
+    // admission that was still pending when the authorized IDs were collected.
+    for (const auto& [id, info] : local_controller_info_)
+      if (!authorized.count(id) && info.contains("epoch")) {
+        const auto epoch = info.at("epoch").get<uint64_t>();
+        if (epoch) watermark = (std::min)(watermark, epoch - 1);
+      }
+    for (const auto& id : authorized) {
       const auto found = local_controller_info_.find(id);
-      if (found == local_controller_info_.end() || !found->second.contains("epoch")) continue;
-      info = found->second;
+      if (found == local_controller_info_.end() || !found->second.contains("epoch") ||
+          found->second.at("epoch").get<uint64_t>() > watermark) continue;
+      controllers[id] = found->second;
     }
-    if (auto device = VerifiedController(id)) info["verified"] = DeviceInfo(*device);
-    controllers[id] = std::move(info);
   }
+  for (auto& [id, info] : controllers.items())
+    if (auto device = VerifiedController(id)) info["verified"] = DeviceInfo(*device);
   bool password_pending = false;
   {
     std::lock_guard lock(password_change_mutex_);
@@ -102,7 +114,7 @@ void GuiRuntime::PublishLocalHostStatus() {
   }
   Json status{{"op", "status"}, {"online", signal_connected_.load()},
       {"identity", settings_.ActiveIdentity()}, {"self_hosted", config_center_->IsSelfHosted()},
-      {"controllers", std::move(controllers)},
+      {"controllers", std::move(controllers)}, {"controller_epoch", watermark},
       {"capture", screen_capturer_is_started_ && host_capture_tick_ != 0 &&
                   SDL_GetTicks() - host_capture_tick_.load() < 2000},
       {"cursor_owned", devices_.OwnsNativeCursor()},
@@ -117,6 +129,8 @@ void GuiRuntime::PublishLocalHostStatus() {
       for (const auto& device : trusted_devices_->List()) trusted.push_back(DeviceInfo(device));
   }
   for (const char* field : {"config", "trusted", "controllers"}) {
+    if (std::string_view(field) == "controllers" &&
+        local_host_status_.values.value("controller_epoch", Json{}) != watermark) continue;
     if (status.contains(field) && local_host_status_.values.contains(field) &&
         status.at(field) == local_host_status_.values.at(field)) status.erase(field);
   }
@@ -153,6 +167,7 @@ void GuiApplication::TickLocalHost() {
       if (found != mirrored_controllers_.end()) existing = found->second;
     }
     if (existing == epoch) return true;
+    if (existing > epoch) return false; // Never roll a live transport backwards.
     local_host_status_.controllers_dirty = true;
     if (existing) remove_mirror(id);
     {
@@ -305,10 +320,12 @@ void GuiApplication::TickLocalHost() {
         local_cursor_policy_ready_ = false;
       }
       if (op == "attached") {
+        mirror_epoch_policy_.Attached();
         local_host_->Send({{"op", "hello"},
             {"privacy_on_connect", config_center_->IsEnablePrivacyScreen()},
             {"privacy_requested", privacy_.Requested() || config_center_->IsEnablePrivacyScreen()}});
       } else if (op == "detached") {
+        mirror_epoch_policy_.Detached();
         SharedDxgiCursorState().SetExternalCursorHidden(false);
         signal_connected_ = false;
         device_presence_cache_.SetSignalConnected(false);
@@ -321,6 +338,30 @@ void GuiApplication::TickLocalHost() {
         for (const auto& id : ids) remove_mirror(id);
         privacy_.Disconnected();
       } else if (op == "status" && peer_) {
+        if (!mirror_epoch_policy_.AttachedNow()) continue;
+        // Apply authorization only from a fresh controllers section. A heartbeat
+        // omitting it must not replay an older snapshot over data-first admission.
+        if (message.contains("controllers")) {
+          const auto& incoming = message.at("controllers");
+          if (!incoming.is_object()) continue;
+          MirrorEpochPolicy::Controllers epochs;
+          bool valid = true;
+          for (const auto& [id, info] : incoming.items()) {
+            if (id.empty() || id.size() > 128 || !info.is_object() ||
+                !info.contains("epoch") || !info.at("epoch").is_number_unsigned() ||
+                info.at("epoch").get<uint64_t>() == 0) { valid = false; break; }
+            epochs.emplace(id, info.at("epoch").get<uint64_t>());
+          }
+          if (!valid) continue;
+          if (message.contains("controller_epoch")) {
+            if (!message.at("controller_epoch").is_number_unsigned()) continue;
+            mirror_epoch_policy_.Status(epochs, message.at("controller_epoch").get<uint64_t>());
+          } else {
+            // Older services have no cutoff; retain their conservative snapshot semantics.
+            mirror_epoch_policy_.Status(epochs);
+          }
+          local_host_status_.controllers_dirty = true;
+        }
         // Retain omitted fields across heartbeats, including while a local
         // settings request is pending. Detach/attach clears this snapshot.
         local_host_status_.Merge(message);
@@ -358,6 +399,7 @@ void GuiApplication::TickLocalHost() {
         if (local_host_status_.controllers_dirty) {
           bool applied = true;
           const auto& controllers = status.at("controllers");
+          const auto admitted = mirror_epoch_policy_.Active();
           if (!controllers.empty() && std::all_of(controllers.begin(), controllers.end(),
                   [](const auto& info) { return info.contains("host_info"); }))
             local_cursor_policy_ready_ = true;
@@ -365,11 +407,16 @@ void GuiApplication::TickLocalHost() {
           {
             std::lock_guard lock(local_host_state_mutex_);
             for (const auto& [id, _] : mirrored_controllers_)
-              if (!controllers.contains(id)) removed.push_back(id);
+              if (!admitted.count(id)) removed.push_back(id);
           }
           for (const auto& id : removed) remove_mirror(id);
-          for (const auto& [id, info] : controllers.items()) {
-            if (!ensure_mirror(id, info.at("epoch"))) { applied = false; continue; }
+          for (const auto& [id, epoch] : admitted) {
+            if (!ensure_mirror(id, epoch)) { applied = false; continue; }
+            // A superseded snapshot may contain metadata for the old epoch.
+            // Keep the newer mirror, but never apply that stale metadata to it.
+            const auto row = controllers.find(id);
+            if (row == controllers.end() || row->at("epoch") != epoch) continue;
+            const auto& info = *row;
             if (info.contains("verified")) {
               std::lock_guard lock(controller_trust_mutex_);
               auto& trust = controller_trust_[id];
@@ -405,9 +452,11 @@ void GuiApplication::TickLocalHost() {
         } else privacy_.SuspendForDesktop();
       } else if (op == "data") {
         const auto id = message.at("id").get<std::string>();
-        if (!ensure_mirror(id, message.at("epoch"))) continue;
         const auto stream = message.at("stream").get<std::string>();
         const auto& data = message.at("bytes").get_binary();
+        if (!peer_ || !peer_events_ || !message.at("epoch").is_number_unsigned()) continue;
+        const auto epoch = message.at("epoch").get<uint64_t>();
+        if (!mirror_epoch_policy_.Data(id, epoch) || !ensure_mirror(id, epoch)) continue;
         deliver(id, stream, reinterpret_cast<const char*>(data.data()), data.size());
       } else if (op == "signal" && peer_events_) {
         const auto data = message.at("message").get<std::string>();

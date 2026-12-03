@@ -20,6 +20,8 @@ RemoteInputDispatcher::~RemoteInputDispatcher() { Stop(); }
 
 bool RemoteInputDispatcher::Accepts(const RemoteAction& action) {
   return action.type == ControlType::mouse ||
+         (action.type == ControlType::relative_mouse && ValidRelativeMouse(action.rm)) ||
+         (action.type == ControlType::touch && ValidTouchFrame(action.touch)) ||
          action.type == ControlType::keyboard ||
          action.type == ControlType::keyboard_state ||
          action.type == ControlType::text_input ||
@@ -112,8 +114,8 @@ bool RemoteInputDispatcher::IsMove(const RemoteAction& action) {
 }
 
 unsigned RemoteInputDispatcher::MouseUpMask(const RemoteAction& action) {
-  if (action.type != ControlType::mouse) return 0;
-  switch (action.m.flag) {
+  if (action.type != ControlType::mouse && action.type != ControlType::relative_mouse) return 0;
+  switch (action.type == ControlType::relative_mouse ? action.rm.flag : action.m.flag) {
     case MouseFlag::left_up:
       return 1;
     case MouseFlag::right_up:
@@ -318,7 +320,8 @@ void RemoteInputDispatcher::Run() {
       if (threw && connected_.count(item.id)) {
         QueueReleaseLocked(item.id);
       } else if (outcome == InputOutcome::failed) {
-        if (const unsigned mask = MouseUpMask(*item.action))
+        if (item.action->type == ControlType::touch) QueueReleaseLocked(item.id);
+        else if (const unsigned mask = MouseUpMask(*item.action))
           QueueMouseReleaseLocked(item.id, mask);
       }
     }

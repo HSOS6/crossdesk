@@ -11,6 +11,12 @@
 #include "features/file_transfer/file_transfer_manager.h"
 #include <optional>
 #include <set>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "platform/windows/gui/window_corners.h"
+#endif
 
 namespace crossdesk {
 
@@ -23,11 +29,13 @@ class FileBrowserWindow {
   void UpdateActionLabels(int language);
   // False means this connection ended; the UI owner should discard the window.
   bool Tick();
+  bool Closed() const { return closed_; }
   bool Visible() const { return window_->window().is_visible(); }
   bool PresentsTransfers() const { return Visible() && !window_->window().is_minimized(); }
   bool PresentsResult(uint32_t id, FileTransferManager::FileTransferState::FileTransferStatus status) const;
 
  private:
+  bool closed_ = false;
   enum class SortColumn { Name, Modified, Size };
   struct Entry {
     ui::BrowserEntry row;
@@ -85,6 +93,10 @@ class FileBrowserWindow {
   bool disconnected_ = false;
   bool show_pending_ = false;
   slint::ComponentHandle<ui::FileBrowserWindow> window_ = ui::FileBrowserWindow::create();
+#if defined(_WIN32)
+  // This cache belongs to exactly one component/native-window lifetime.
+  NativeWindowCorners native_corners_;
+#endif
   Pane panes_[2];
   std::shared_ptr<int> drag_owner_ = std::make_shared<int>(0);
   std::shared_ptr<const std::vector<std::string>> drag_selection_[2];

@@ -16,3 +16,17 @@ xcuserdata/
 
 # CLI npm dependencies
 node_modules/
+
+# Local test binaries
+*.obj
+apps/desktop/tests/*.exe
+
+
+# Local build scratch
+apps/android/native/tests/*.exe
+terminal-out/
+out/
+apps/android/test/host/**/*.class
+
+apps/android/native/tests/java-classes/
+

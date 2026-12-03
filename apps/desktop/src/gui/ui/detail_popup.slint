@@ -1,11 +1,11 @@
-import { FlatSurface, UiSurface } from "ui_surface.slint";
-import { UiRadius } from "ui_radius.slint";
-import { WorkbenchStyle } from "workbench_controls.slint";
+import { FloatingSurface } from "ui_surface.slint";
+import { Theme } from "ui_theme.slint";
 
-export component DetailPopup inherits FlatSurface {
-    background: WorkbenchStyle.surface;
-    outline-color: UiSurface.edge;
-    border-radius: UiRadius.menu;
+// Device details float above the workbench, so this is the one place a card
+// may carry a shadow. Everything else on the screen is a flat hairline.
+export component DetailPopup inherits FloatingSurface {
+    level: 2;
+    border-radius: Theme.radius-md;
     @children
 }
 
@@ -16,16 +16,26 @@ export component DetailPopupRow inherits Rectangle {
     in property <TextWrap> wrap: no-wrap;
     out property <length> label-text-width: caption.preferred-width;
     out property <length> value-text-width: reading.preferred-width;
-    height: max(16px, reading.preferred-height);
+    height: max(18px, reading.preferred-height);
     caption := Text {
-        x: 0px; y: 0px; width: root.label-width; height: 16px;
-        text: root.label; color: WorkbenchStyle.muted; font-size: 10px;
+        x: 0px; y: 0px; width: root.label-width; height: parent.height;
+        text: root.label;
+        color: Theme.ink-muted;
+        font-family: Theme.font;
+        font-size: Theme.text-caption;
         vertical-alignment: center;
+        overflow: elide;
     }
     reading := Text {
-        x: root.label-width + 8px; width: parent.width - self.x; height: parent.height;
-        text: root.value; color: WorkbenchStyle.text; font-size: 11px; font-weight: 600;
-        horizontal-alignment: right; vertical-alignment: center; wrap: root.wrap;
+        x: root.label-width + Theme.space-2; width: parent.width - self.x; height: parent.height;
+        text: root.value;
+        color: Theme.ink;
+        font-family: Theme.font-mono;
+        font-size: Theme.text-caption;
+        font-weight: 500;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        wrap: root.wrap;
     }
 }
 

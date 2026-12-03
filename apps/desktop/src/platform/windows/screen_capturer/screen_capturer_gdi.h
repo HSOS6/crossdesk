@@ -47,6 +47,12 @@ class ScreenCapturerGdi : public ScreenCapturer {
   int GetCurrentMonitorIndex() const override {
     return monitor_index_.load(std::memory_order_relaxed);
   }
+  bool SetFrameRate(int fps) override {
+    if (fps < 1 || fps > 60) return false;
+    fps_.store(fps, std::memory_order_relaxed);
+    return true;
+  }
+  bool SupportsFrameRate(int fps) const override { return fps >= 1 && fps <= 60; }
 
  private:
   static BOOL CALLBACK EnumMonitorProc(HMONITOR hMonitor, HDC, LPRECT,
@@ -62,7 +68,7 @@ class ScreenCapturerGdi : public ScreenCapturer {
   int initial_monitor_index_ = 0;
   std::atomic<bool> show_cursor_{true};
   std::thread thread_;
-  int fps_ = 60;
+  std::atomic<int> fps_{60};
   cb_desktop_data callback_ = nullptr;
 
   unsigned char* nv12_frame_ = nullptr;

@@ -6,6 +6,7 @@
 
 #include "privacy_input_guard.h"
 
+#include "privacy_mouse_policy.h"
 #include "rd_log.h"
 #include "windows_input_marker.h"
 
@@ -295,8 +296,7 @@ LRESULT CALLBACK PrivacyInputGuard::MouseHook(int code, WPARAM wp, LPARAM lp) {
   auto self = current_;
   if (code < 0 || !self) return CallNextHookEx(nullptr, code, wp, lp);
   const auto& mouse = *reinterpret_cast<MSLLHOOKSTRUCT*>(lp);
-  if ((mouse.flags & LLMHF_INJECTED) &&
-      mouse.dwExtraInfo == kInjectedMouseInputMarker)
+  if (AllowPrivacyMouse(mouse.flags, mouse.dwExtraInfo))
     return CallNextHookEx(nullptr, code, wp, lp);
   return 1;
 }

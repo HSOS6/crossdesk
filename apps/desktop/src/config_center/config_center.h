@@ -71,6 +71,8 @@ class ConfigCenter {
   int SetTrustedDevicesOnly(bool enabled);
   int SetSaveRemotePreviews(bool enabled);
   int SetPauseVideoWhenMinimized(bool enabled);
+  // Local hotkeys of the remote-session window (Ctrl+Alt+F, Ctrl+Alt+U, ...).
+  int SetRemoteHotkeysEnabled(bool enabled);
   int SetInputSensitivity(const std::string& device, int mouse_percent, int wheel_percent);
   int SetStreamWindowSize(const std::string& device, StreamWindowSize size);
   int SetPortableServicePromptSuppressed(bool suppressed);
@@ -108,6 +110,10 @@ class ConfigCenter {
   bool IsTrustedDevicesOnly() const;
   bool IsSaveRemotePreviews() const;
   bool IsPauseVideoWhenMinimized() const;
+  bool IsRemoteHotkeysEnabled() const { return remote_hotkeys_enabled_.load(); }
+  // 0 = follow the system, 1 = light, 2 = dark.
+  int GetAppearance() const { return appearance_.load(); }
+  int SetAppearance(int mode);
   int GetMouseSensitivityPercent() const { return mouse_sensitivity_percent_.load(); }
   int GetWheelSensitivityPercent(const std::string& device) const;
   std::optional<StreamWindowSize> GetStreamWindowSize(const std::string& device) const;
@@ -142,20 +148,25 @@ class ConfigCenter {
   int relay_start_bitrate_bps_ = kDefaultRelayStartBitrateBps;
   static constexpr bool kDefaultDisableReceiverPaddingProbing = true;
   bool disable_receiver_padding_probing_ = kDefaultDisableReceiverPaddingProbing;
-  std::string signal_server_host_ = "";
-  std::string signal_server_host_default_ = "api.crossdesk.cn";
-  int signal_server_port_ = 0;
-  int server_port_default_ = 9099;
-  bool enable_self_hosted_ = false;
+  // Self-hosted signaling server baked into this build.
+  static constexpr const char* kDefaultSignalServerHost = "8.152.212.43";
+  static constexpr int kDefaultSignalServerPort = 9099;
+  std::string signal_server_host_ = kDefaultSignalServerHost;
+  std::string signal_server_host_default_ = kDefaultSignalServerHost;
+  int signal_server_port_ = kDefaultSignalServerPort;
+  int server_port_default_ = kDefaultSignalServerPort;
+  bool enable_self_hosted_ = true;
   bool enable_autostart_ = false;
   bool enable_daemon_ = false;
-  std::atomic<bool> enable_privacy_screen_{true};
+  std::atomic<bool> enable_privacy_screen_{false};
   std::atomic<bool> privacy_local_unlock_allowed_{true};
   std::atomic<bool> privacy_black_screen_{false};
-  std::atomic<bool> lock_on_disconnect_{true};
+  std::atomic<bool> lock_on_disconnect_{false};
   std::atomic<bool> trusted_devices_only_{false};
   std::atomic<bool> save_remote_previews_{true};
   std::atomic<bool> pause_video_when_minimized_{true};
+  std::atomic<bool> remote_hotkeys_enabled_{true};
+  std::atomic<int> appearance_{1};
   std::atomic<int> mouse_sensitivity_percent_{100};
   int legacy_wheel_sensitivity_percent_ = 100;
   std::map<std::string, int> device_wheel_sensitivity_;

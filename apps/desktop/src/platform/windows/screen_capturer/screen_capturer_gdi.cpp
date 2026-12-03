@@ -45,7 +45,7 @@ void ScreenCapturerGdi::EnumerateDisplays() {
 }
 
 int ScreenCapturerGdi::Init(const int fps, cb_desktop_data cb) {
-  fps_ = fps;
+  fps_.store(fps > 0 ? fps : 60, std::memory_order_relaxed);
   callback_ = cb;
   if (!callback_) {
     LOG_ERROR("GDI: callback is null");
@@ -120,7 +120,10 @@ int ScreenCapturerGdi::ResetToInitialMonitor() {
 }
 
 void ScreenCapturerGdi::CaptureLoop() {
-  int interval_ms = fps_ > 0 ? (1000 / fps_) : 16;
+  const auto frame_interval = [this] {
+    return std::chrono::milliseconds((std::max)(1, 1000 /
+        (std::max)(1, fps_.load(std::memory_order_relaxed))));
+  };
   HDC screen_dc = GetDC(nullptr);
   bool dc_error_logged = false;
   bool capture_error_logged = false;
@@ -137,7 +140,7 @@ void ScreenCapturerGdi::CaptureLoop() {
                  GetLastError());
         dc_error_logged = true;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+      std::this_thread::sleep_for(frame_interval());
       screen_dc = GetDC(nullptr);
       continue;
     }
@@ -147,7 +150,7 @@ void ScreenCapturerGdi::CaptureLoop() {
     if (idx < 0 || idx >= static_cast<int>(display_info_list_.size())) {
       LOG_ERROR("GDI: CaptureLoop invalid monitor_index {} (list size {})",
                 idx, display_info_list_.size());
-      std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+      std::this_thread::sleep_for(frame_interval());
       continue;
     }
     const auto& di = display_info_list_[idx];
@@ -156,7 +159,7 @@ void ScreenCapturerGdi::CaptureLoop() {
     int width = di.width & ~1;
     int height = di.height & ~1;
     if (width <= 0 || height <= 0) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+      std::this_thread::sleep_for(frame_interval());
       continue;
     }
 
@@ -181,7 +184,7 @@ void ScreenCapturerGdi::CaptureLoop() {
                height, GetLastError());
       if (dib) DeleteObject(dib);
       if (mem_dc) DeleteDC(mem_dc);
-      std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+      std::this_thread::sleep_for(frame_interval());
       continue;
     }
 
@@ -196,7 +199,7 @@ void ScreenCapturerGdi::CaptureLoop() {
       DeleteDC(mem_dc);
       ReleaseDC(nullptr, screen_dc);
       screen_dc = nullptr;
-      std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+      std::this_thread::sleep_for(frame_interval());
       continue;
     }
     capture_error_logged = false;
@@ -235,7 +238,7 @@ void ScreenCapturerGdi::CaptureLoop() {
     DeleteObject(dib);
     DeleteDC(mem_dc);
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+    std::this_thread::sleep_for(frame_interval());
   }
   if (screen_dc) ReleaseDC(nullptr, screen_dc);
 }

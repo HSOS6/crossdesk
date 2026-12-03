@@ -55,6 +55,44 @@ FileBrowserWindow::FileBrowserWindow(FileTransferManager& transfers, std::string
   transfers_.browser().TakeEvents(remote_);
   window_->window().window_handle().register_font_from_data(
       fa_solid_900_ttf, fa_solid_900_ttf_len);
+#if defined(_WIN32)
+  window_->set_custom_titlebar(true);
+  window_->on_minimize_window([this] { window_->window().set_minimized(true); });
+  window_->on_maximize_window([this] {
+    auto& native = window_->window();
+    native.set_maximized(!native.is_maximized());
+    window_->set_window_maximized(native.is_maximized());
+  });
+  window_->on_close_window([this] {
+    closed_ = true;
+    show_pending_ = false;
+    CancelDrag();
+    window_->hide();
+  });
+  // Same native non-client loop as the main/session windows. Post rather than
+  // send while Slint dispatches pointer input to avoid nested renderer borrows.
+  auto begin_native_move = [this](int hit) {
+    if (const HWND hwnd = window_->window().win32_hwnd()) {
+      CancelDrag();
+      ReleaseCapture();
+      POINT point{};
+      GetCursorPos(&point);
+      PostMessageW(hwnd, WM_NCLBUTTONDOWN, static_cast<WPARAM>(hit),
+          MAKELPARAM(static_cast<short>(point.x), static_cast<short>(point.y)));
+    }
+  };
+  window_->on_move_window([begin_native_move] { begin_native_move(HTCAPTION); });
+  window_->on_resize_window([begin_native_move](int edge) {
+    int hit = 0;
+    switch (edge) {
+      case 1: hit = HTLEFT; break; case 2: hit = HTRIGHT; break;
+      case 4: hit = HTTOP; break; case 8: hit = HTBOTTOM; break;
+      case 5: hit = HTTOPLEFT; break; case 6: hit = HTTOPRIGHT; break;
+      case 9: hit = HTBOTTOMLEFT; break; case 10: hit = HTBOTTOMRIGHT; break;
+    }
+    if (hit) begin_native_move(hit);
+  });
+#endif
   // Resolve the native frame at its final size while it is still hidden.
   // Otherwise show() applies the preferred size after we have centered it.
   window_->window().set_size(slint::LogicalSize({900, 620}));
@@ -181,6 +219,7 @@ FileBrowserWindow::FileBrowserWindow(FileTransferManager& transfers, std::string
     next_sync_ = {};
   });
   window_->window().on_close_requested([this] {
+    closed_ = true;
     show_pending_ = false;
     CancelDrag();
     window_->hide(); return slint::CloseRequestResponse::KeepWindowShown;
@@ -250,6 +289,7 @@ bool FileBrowserWindow::CenterOnScreen() {
 #endif
 }
 void FileBrowserWindow::Show() {
+  closed_ = false;
   if (!Tick()) return;
   if (Visible()) {
     window_->window().set_minimized(false);
@@ -484,6 +524,14 @@ std::string FileBrowserWindow::Error(const std::string& code) const {
   return Tr("操作失败，请检查所选路径与文件权限后重试。", "Operation failed. Check the paths and file permissions, then retry.");
 }
 bool FileBrowserWindow::Tick() {
+#if defined(_WIN32)
+  auto& native = window_->window();
+  const HWND hwnd = native.win32_hwnd();
+  const bool maximized = native.is_maximized() || (hwnd && IsZoomed(hwnd));
+  window_->set_window_maximized(maximized);
+  native_corners_.Update(hwnd, maximized || native.is_fullscreen(),
+      std::max(1, static_cast<int>(12 * native.scale_factor() + 0.5f)));
+#endif
   using Status = FileTransferManager::FileTransferState::FileTransferStatus;
   // Connection lifetime is checked every UI tick, outside the throttled
   // directory/progress refresh. All native window operations stay on this thread.

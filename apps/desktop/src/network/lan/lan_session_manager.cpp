@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <thread>
 
+#include "lan_negotiation_deadline.h"
+
 namespace crossdesk::lan {
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -559,10 +561,11 @@ void SessionManager::Message(const SessionPtr& s, const std::string& text) {
   if (type == "offer") {
     Check(s->incoming && s->phase == Session::AwaitOffer);
     s->phase = Session::Negotiating;
-    s->deadline = Clock::now() + std::chrono::seconds(15);
+    s->deadline = StartLanIceNegotiation(Clock::now());
   } else if (type == "answer") {
     Check(!s->incoming && s->phase == Session::AwaitAnswer);
     s->phase = Session::Negotiating;
+    s->deadline = StartLanIceNegotiation(Clock::now());
   } else
     Check(type == "candidate" &&
           (s->phase == Session::AwaitAnswer ||

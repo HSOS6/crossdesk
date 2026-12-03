@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the native controller in isolation from desktop and iOS caches."""
 import argparse
-import fcntl
 import os
+import sys
 from pathlib import Path
 import shutil
 import subprocess
@@ -60,6 +60,16 @@ if __name__ == '__main__':
                         help='Install native dependencies before compiling application targets.')
     args = parser.parse_args()
     CACHE.mkdir(parents=True, exist_ok=True)
-    with (CACHE / 'build.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with (CACHE / 'build.lock').open('a+b') as lock:
+        if os.name == 'nt':
+            import msvcrt
+            lock.seek(0, os.SEEK_END)
+            if lock.tell() == 0:
+                lock.write(b'0')
+                lock.flush()
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
         main(configure_only=args.configure_only)

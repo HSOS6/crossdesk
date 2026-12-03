@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
@@ -25,6 +26,7 @@
 #include "rd_log.h"
 #include "session_helper_shared.h"
 #include "secure_text_input.h"
+#include "secure_touch_protocol.h"
 #include "unattended_config.h"
 #include "unattended_policy.h"
 #include "shared_identity.h"
@@ -2249,6 +2251,28 @@ std::string CrossDeskServiceHost::HandleIpcCommand(const std::string& command,
     if (!ParseSecureTextInputCommand(command, request))
       return BuildErrorJson("invalid_text_input");
     return SendSecureDesktopTextInput(client_session_id, request.text);
+  }
+  if (command.rfind(kSecureTouchCommandPrefix, 0) == 0) {
+    const auto json = Json::parse(command.substr(std::strlen(kSecureTouchCommandPrefix)), nullptr, false);
+    SecureTouchRequest request;
+    if (!DecodeSecureTouchRequest(json, request)) return BuildErrorJson("invalid_touch_input");
+    SecureInputTarget target;
+    const auto error = ResolveSecureInputTarget(client_session_id, target);
+    if (!error.empty()) return error;
+    ULONG pid = 0;
+    if (!GetNamedPipeClientProcessId(client_pipe, &pid)) return BuildErrorJson("touch_owner_unavailable");
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    FILETIME created{}, exited{}, kernel{}, user{};
+    const bool valid = process && GetProcessTimes(process, &created, &exited, &kernel, &user);
+    if (process) CloseHandle(process);
+    if (!valid) return BuildErrorJson("touch_owner_unavailable");
+    auto forwarded = EncodeSecureTouchRequest(request);
+    forwarded["owner_pid"] = pid;
+    forwarded["owner_created"] = (uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+    forwarded["stage"] = target.stage;
+    forwarded["desktop"] = target.desktop;
+    return QueryNamedPipeMessage(GetCrossDeskSecureInputHelperPipeName(target.session_id),
+                                std::string(kSecureTouchCommandPrefix) + forwarded.dump(), 1000);
   }
   std::string normalized = ToLower(Trim(command));
   if (normalized == kRdpHandoffCommand) {

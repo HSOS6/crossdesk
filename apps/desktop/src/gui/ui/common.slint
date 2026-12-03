@@ -1,11 +1,17 @@
-import { FlatSurface, UiSurface } from "ui_surface.slint";
+// Shared primitives. Every surface, text colour, radius and duration comes from
+// Theme; no component here may hard-code a colour.
+//
+// Component names and property names are public API: C++ code and every screen
+// depend on them. Add properties, never rename or remove them.
+import { FlatSurface, FloatingSurface, Hairline, StatusDot, UiSurface } from "ui_surface.slint";
 import { UiRadius } from "ui_radius.slint";
+import { Theme } from "ui_theme.slint";
 
 // Keep codec names readable in narrow status panels without changing row height.
 export component ScrollingText inherits Rectangle {
     in property <string> text;
-    in property <color> text-color;
-    in property <length> font-size: 11px;
+    in property <color> text-color: Theme.ink-muted;
+    in property <length> font-size: Theme.text-caption;
     in property <int> font-weight: 400;
     in property <bool> align-right: false;
     private property <length> distance: max(0px, label.preferred-width - root.width);
@@ -27,6 +33,7 @@ export component ScrollingText inherits Rectangle {
             : root.align-right ? root.width - self.preferred-width : 0px;
         width: self.preferred-width; height: root.height;
         text: root.text; color: root.text-color;
+        font-family: Theme.font;
         font-size: root.font-size; font-weight: root.font-weight;
         wrap: no-wrap; vertical-alignment: center;
     }
@@ -36,16 +43,21 @@ export component HoverTooltip inherits Rectangle {
     in property <string> text;
     in property <length> available-width;
     in property <TextWrap> wrap: word-wrap;
-    width: min(root.available-width, measure.preferred-width + 16px);
+    width: min(root.available-width, measure.preferred-width + 20px);
     height: contents.preferred-height + 12px;
-    background: #30343bf5;
+    background: Theme.dark ? #f2f2f2f2 : #30343bf5;
     border-radius: UiRadius.control;
+    drop-shadow-color: Theme.shadow-2-color;
+    drop-shadow-blur: Theme.shadow-2-blur;
+    drop-shadow-offset-y: Theme.shadow-2-offset;
     measure := Text {
-        visible: false; text: root.text; font-size: ImGuiFontStyle.body;
+        visible: false; text: root.text; font-family: Theme.font;
+        font-size: Theme.text-caption;
     }
     contents := Text {
-        x: 8px; y: 6px; width: parent.width - 16px;
-        text: root.text; color: white; font-size: ImGuiFontStyle.body;
+        x: 10px; y: 6px; width: parent.width - 20px;
+        text: root.text; color: Theme.dark ? #111111 : #ffffff;
+        font-family: Theme.font; font-size: Theme.text-caption;
         wrap: root.wrap; overflow: root.wrap == TextWrap.no-wrap ? elide : clip;
     }
 }
@@ -54,49 +66,48 @@ export global FloatingBarStyle {
     out property <length> corner-radius: UiRadius.menu;
 }
 
-// Fields and selection controls share a muted fill.
+// Fields and selection controls share a sunken fill with a hairline edge.
 export global ControlStyle {
-    out property <color> surface: #dce6f3;
-    out property <color> hover: #cedef1;
-    out property <color> pressed: #bfd2ec;
-    out property <color> selected: #bcd4f7;
-    out property <color> selected-hover: #adcaf1;
-    out property <color> selected-pressed: #99bce8;
-    out property <color> selected-text: #1d4e9e;
-    out property <color> disabled: #f0f2f5;
-    out property <color> icon: #52657f;
-    out property <color> input-surface: #dee7f2;
-    out property <color> input-focused: #e5ecf5;
-    out property <color> input-placeholder: #566a84;
-    // These tints over white match the field fills for standard LineEdit.
-    out property <color> input-tint: #235eaa26;
-    out property <color> input-focus-tint: #235eaa1e;
+    out property <color> surface: Theme.surface-sunken;
+    out property <color> hover: Theme.dark ? #232323 : #e6e6e6;
+    out property <color> pressed: Theme.wash-press;
+    out property <color> selected: Theme.wash-selected;
+    out property <color> selected-hover: Theme.dark ? #242a3a : #d6e0f9;
+    out property <color> selected-pressed: Theme.dark ? #293042 : #c9d6f6;
+    out property <color> selected-text: Theme.accent;
+    out property <color> disabled: Theme.surface;
+    out property <color> icon: Theme.ink-muted;
+    out property <color> input-surface: Theme.surface-sunken;
+    out property <color> input-focused: Theme.surface-raised;
+    out property <color> input-placeholder: Theme.ink-subtle;
+    out property <color> input-tint: #235eaa1e;
+    out property <color> input-focus-tint: #235eaa14;
 }
 
-// Action buttons use a light surface and a crisp edge, distinct from fields.
+// Buttons are a raised surface with a crisp edge, distinct from sunken fields.
 export global ButtonStyle {
-    out property <color> surface: #ffffff;
-    out property <color> hover: #f0f5ff;
-    out property <color> pressed: #dfe9fa;
-    out property <color> border: #b8c7db;
-    out property <color> hover-border: #7e9fd1;
-    out property <color> pressed-border: #6488bf;
-    out property <color> disabled-border: #dce2eb;
-    out property <color> selected: #3564e3;
-    out property <color> selected-hover: #4574f0;
-    out property <color> selected-pressed: #254cc0;
+    out property <color> surface: Theme.surface-raised;
+    out property <color> hover: Theme.dark ? #242424 : #f2f2f2;
+    out property <color> pressed: Theme.wash-press;
+    out property <color> border: Theme.border-strong;
+    out property <color> hover-border: Theme.ink-subtle;
+    out property <color> pressed-border: Theme.ink-muted;
+    out property <color> disabled-border: Theme.border;
+    out property <color> selected: Theme.accent;
+    out property <color> selected-hover: Theme.accent-hover;
+    out property <color> selected-pressed: Theme.accent-press;
 }
 
-// ImGui loads a 32px font atlas and applies per-window font scales. These
-// logical sizes reproduce those visual tiers on Slint's HiDPI renderer.
+// Legacy type aliases. Every value now points at the app's one scale, so screens
+// that still read these names stay on the system. New code uses Theme.text-*.
 export global ImGuiFontStyle {
-    out property <length> base: 12px;
-    out property <length> section-title: 18px;
-    out property <length> panel-label: 17px;
-    out property <length> field-value: 22px;
-    out property <length> prominent: 16px;
-    out property <length> body: 11px;
-    out property <length> small: 10px;
+    out property <length> base: Theme.text-body;
+    out property <length> section-title: Theme.text-heading;
+    out property <length> panel-label: Theme.text-card;
+    out property <length> field-value: Theme.text-display;
+    out property <length> prominent: Theme.text-heading;
+    out property <length> body: Theme.text-body;
+    out property <length> small: Theme.text-caption;
 }
 
 // Font Awesome 6 Free Solid glyphs used by the legacy ImGui client. The font
@@ -138,41 +149,124 @@ export global FontAwesomeIcons {
     out property <string> xmark: "\u{f00d}";
 }
 
+// ---- text -------------------------------------------------------------------
+
+// A heading inside a pane. Sections are separated by space, not by rules.
+export component Heading inherits Text {
+    color: Theme.ink;
+    font-family: Theme.font;
+    font-size: Theme.text-heading;
+    font-weight: Theme.text-heading-weight;
+    letter-spacing: Theme.text-heading-tracking;
+    vertical-alignment: center;
+}
+
+// A field label. 13/16, medium, muted — sits directly above its control.
+export component FieldLabel inherits Text {
+    color: Theme.ink-muted;
+    font-family: Theme.font;
+    font-size: Theme.text-label;
+    font-weight: Theme.text-label-weight;
+    vertical-alignment: center;
+}
+
+// A secondary line: help text, counts, timestamps.
+export component HintText inherits Text {
+    color: Theme.ink-muted;
+    font-family: Theme.font;
+    font-size: Theme.text-caption;
+    font-weight: Theme.text-caption-weight;
+    letter-spacing: Theme.text-caption-tracking;
+    vertical-alignment: center;
+}
+
+// The 9-digit device ID: one size app-wide, tabular-safe monospace.
+export component DeviceIdText inherits Text {
+    color: Theme.ink;
+    font-family: Theme.font-mono;
+    font-size: Theme.text-display;
+    font-weight: Theme.text-display-weight;
+    letter-spacing: Theme.text-display-tracking;
+    vertical-alignment: center;
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.ink;
+    font-family: Theme.font;
+    font-size: Theme.text-heading;
+    font-weight: Theme.text-heading-weight;
+    letter-spacing: Theme.text-heading-tracking;
+    vertical-alignment: center;
+}
+
+// A status dot plus its word, on a wash pill. Colour never carries meaning
+// alone: the word is always present. 20px tall, radius full.
+export component StatusChip inherits Rectangle {
+    in property <string> text;
+    in property <color> dot-color: Theme.success;
+    in property <color> fill: Theme.dark ? #ffffff14 : #1111110d;
+
+    height: 20px;
+    width: chip.preferred-width + 18px;
+    border-radius: root.height / 2;
+    background: root.fill;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 8px;
+        spacing: 5px;
+        alignment: center;
+        StatusDot { dot-color: root.dot-color; size: 6px; }
+        chip := Text {
+            text: root.text;
+            color: Theme.ink-muted;
+            font-family: Theme.font;
+            font-size: Theme.text-micro;
+            font-weight: Theme.text-micro-weight;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// ---- buttons ----------------------------------------------------------------
+
 export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <string> tooltip;
     in property <bool> tooltip-above: false;
     in property <bool> enabled: true;
     in property <bool> danger: false;
-    in property <length> icon-size: 16px;
+    in property <length> icon-size: Theme.icon;
     in property <color> icon-color: ControlStyle.icon;
     in property <color> normal-background: transparent;
-    in property <color> hover-background: ControlStyle.hover;
-    in property <color> pressed-background: ControlStyle.pressed;
+    in property <color> hover-background: Theme.wash-hover;
+    in property <color> pressed-background: Theme.wash-press;
     in property <bool> slashed: false;
     callback clicked;
 
-    width: 30px;
-    height: 30px;
-    background: touch.pressed ? (danger ? #d92d20 : root.pressed-background)
-                              : touch.has-hover ? (danger ? #f04438 : root.hover-background)
-                                                : root.normal-background;
+    width: Theme.control-height;
+    height: Theme.control-height;
+    background: !root.enabled ? transparent
+        : touch.pressed ? (root.danger ? Theme.danger : root.pressed-background)
+        : touch.has-hover ? (root.danger ? Theme.danger : root.hover-background)
+        : root.normal-background;
     border-radius: UiRadius.control;
-    opacity: root.enabled ? 1 : 0.4;
+    animate background { duration: Theme.motion-press; easing: ease; }
 
     Text {
         text: root.icon;
-        color: touch.has-hover && root.danger ? white : root.icon-color;
+        color: !root.enabled ? Theme.ink-subtle : (touch.has-hover && root.danger) ? Theme.ink-inverse : root.icon-color;
         font-family: "Font Awesome 6 Free";
         font-weight: 900;
         font-size: root.icon-size;
         horizontal-alignment: center;
         vertical-alignment: center;
+        animate color { duration: Theme.motion-press; easing: ease; }
     }
 
     if root.slashed: Text {
         text: "／";
-        color: touch.has-hover && root.danger ? white : root.icon-color;
+        color: !root.enabled ? Theme.ink-subtle : (touch.has-hover && root.danger) ? Theme.ink-inverse : root.icon-color;
         font-size: root.icon-size + 7px;
         font-weight: 700;
         horizontal-alignment: center;
@@ -186,16 +280,21 @@ export component IconButton inherits Rectangle {
 
     if touch.has-hover && root.tooltip != "": Rectangle {
         x: min(root.width - self.width, 0px);
-        y: root.tooltip-above ? -self.height - 3px : root.height + 3px;
-        width: tip.preferred-width + 12px;
+        y: root.tooltip-above ? -self.height - 4px : root.height + 4px;
+        width: tip.preferred-width + 16px;
         height: 24px;
-        background: #22252be8;
+        background: Theme.dark ? #f2f2f2f2 : #30343bf5;
         border-radius: UiRadius.control;
+        drop-shadow-color: Theme.shadow-2-color;
+        drop-shadow-blur: Theme.shadow-2-blur;
+        drop-shadow-offset-y: Theme.shadow-2-offset;
         z: 20;
         tip := Text {
             text: root.tooltip;
-            color: white;
-            font-size: ImGuiFontStyle.small;
+            color: Theme.dark ? #111111 : #ffffff;
+            font-family: Theme.font;
+            font-size: Theme.text-micro;
+            font-weight: Theme.text-micro-weight;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -208,15 +307,15 @@ export component ImageButton inherits Rectangle {
     in property <image> icon;
     in property <string> tooltip;
     in property <bool> danger: false;
-    in property <length> icon-width: 16px;
-    in property <length> icon-height: 16px;
+    in property <length> icon-width: Theme.icon;
+    in property <length> icon-height: Theme.icon;
     callback clicked;
 
-    width: 30px;
-    height: 30px;
-    background: touch.pressed ? (danger ? #d92d20 : ControlStyle.pressed)
-                              : touch.has-hover ? (danger ? #f04438 : ControlStyle.hover)
-                                                : transparent;
+    width: Theme.control-height;
+    height: Theme.control-height;
+    background: touch.pressed ? (root.danger ? Theme.danger : Theme.wash-press)
+        : touch.has-hover ? (root.danger ? Theme.danger : Theme.wash-hover)
+        : transparent;
     border-radius: UiRadius.control;
 
     Image {
@@ -234,31 +333,183 @@ export component ImageButton inherits Rectangle {
 
     if touch.has-hover && root.tooltip != "": Rectangle {
         x: min(root.width - self.width, 0px);
-        y: root.height + 3px;
-        width: tip.preferred-width + 12px;
+        y: root.height + 4px;
+        width: tip.preferred-width + 16px;
         height: 24px;
-        background: #22252be8;
+        background: Theme.dark ? #f2f2f2f2 : #30343bf5;
         border-radius: UiRadius.control;
+        drop-shadow-color: Theme.shadow-2-color;
+        drop-shadow-blur: Theme.shadow-2-blur;
+        drop-shadow-offset-y: Theme.shadow-2-offset;
         z: 20;
         tip := Text {
             text: root.tooltip;
-            color: white;
-            font-size: ImGuiFontStyle.small;
+            color: Theme.dark ? #111111 : #ffffff;
+            font-family: Theme.font;
+            font-size: Theme.text-micro;
+            font-weight: Theme.text-micro-weight;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
     }
 }
 
+// Quiet text button: a link-shaped action with a 2px underline on hover.
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    in property <length> text-size: Theme.text-label;
+    callback clicked;
+
+    height: Theme.control-height-sm;
+    width: label.preferred-width + 4px;
+    background: transparent;
+
+    label := Text {
+        width: parent.width; height: parent.height;
+        text: root.text;
+        color: !root.enabled ? Theme.ink-subtle
+            : root.danger ? Theme.danger : (touch.has-hover ? Theme.accent-hover : Theme.accent);
+        font-family: Theme.font;
+        font-size: root.text-size;
+        font-weight: Theme.text-label-weight;
+        vertical-alignment: center;
+        horizontal-alignment: left;
+        overflow: elide;
+        animate color { duration: Theme.motion-hover; easing: ease; }
+    }
+
+    underline := Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        width: parent.width;
+        background: root.danger ? Theme.danger : Theme.accent;
+        opacity: touch.has-hover && root.enabled ? 1 : 0;
+        animate opacity { duration: Theme.motion-hover; easing: ease; }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component CompactButton inherits FlatSurface {
+    in property <string> text;
+    in property <length> text-size: Theme.text-caption;
+    in property <bool> primary: false;
+    in property <bool> quiet: false;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: 34px;
+    height: Theme.control-height-sm;
+    background: !root.enabled ? (root.quiet ? transparent : Theme.surface)
+        : button-touch.pressed ? (root.primary ? Theme.accent-press : Theme.wash-press)
+        : button-touch.has-hover ? (root.primary ? Theme.accent-hover : Theme.wash-hover)
+        : root.primary ? Theme.accent : root.quiet ? transparent : Theme.surface-raised;
+    outline-enabled: !root.quiet;
+    outline-color: !root.enabled ? Theme.border
+        : root.primary ? Theme.accent
+        : button-touch.pressed ? Theme.ink-muted
+        : button-touch.has-hover ? Theme.border-strong : Theme.border-strong;
+    border-radius: UiRadius.control;
+    animate background, outline-color { duration: Theme.motion-press; easing: ease; }
+    Text {
+        text: root.text;
+        color: !root.enabled ? Theme.ink-subtle : root.primary ? Theme.on-accent : Theme.ink;
+        font-family: Theme.font;
+        font-size: root.text-size;
+        font-weight: Theme.text-label-weight;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    button-touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component PrimaryButton inherits FlatSurface {
+    in property <string> text;
+    in property <length> text-size: Theme.text-label;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    min-width: 76px;
+    height: Theme.control-height;
+    background: !root.enabled ? Theme.wash-press
+        : touch.pressed ? Theme.accent-press
+        : touch.has-hover ? Theme.accent-hover
+        : Theme.accent;
+    outline-enabled: false;
+    border-radius: UiRadius.control;
+    animate background { duration: Theme.motion-press; easing: ease; }
+
+    Text {
+        text: root.text;
+        color: root.enabled ? Theme.on-accent : Theme.ink-subtle;
+        font-family: Theme.font;
+        font-size: root.text-size;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SecondaryButton inherits FlatSurface {
+    in property <string> text;
+    in property <length> text-size: Theme.text-label;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    min-width: 76px;
+    height: Theme.control-height;
+    background: !root.enabled ? Theme.surface
+        : touch.pressed ? Theme.wash-press
+        : touch.has-hover ? Theme.wash-hover : Theme.surface-raised;
+    outline-color: !root.enabled ? Theme.border
+        : touch.pressed ? Theme.ink-muted
+        : touch.has-hover ? Theme.border-strong : Theme.border-strong;
+    border-radius: UiRadius.control;
+    animate background, outline-color { duration: Theme.motion-press; easing: ease; }
+
+    Text {
+        text: root.text;
+        color: root.enabled ? Theme.ink : Theme.ink-subtle;
+        font-family: Theme.font;
+        font-size: root.text-size;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ---- inputs -----------------------------------------------------------------
+
 export component CompactComboBox inherits FlatSurface {
     in property <[string]> model;
-    in property <length> maximum-popup-height: root.model.length * 23px + 8px;
+    in property <length> maximum-popup-height: root.model.length * 28px + 8px;
     in-out property <int> current-index: 0;
     in property <bool> enabled: true;
     in property <bool> subtle: false;
     in property <bool> show-arrow: true;
-    in property <color> normal-outline-color: ButtonStyle.border;
-    in property <color> hover-outline-color: ButtonStyle.hover-border;
+    in property <color> normal-outline-color: Theme.border-strong;
+    in property <color> hover-outline-color: Theme.ink-subtle;
     property <bool> popup-animation-enabled: false;
     property <float> popup-progress: 0.0;
     callback selected(int);
@@ -275,23 +526,23 @@ export component CompactComboBox inherits FlatSurface {
     }
 
     animate popup-progress {
-        duration: 160ms;
-        easing: ease-out;
+        duration: Theme.motion-move;
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
         enabled: root.popup-animation-enabled;
     }
 
-    width: 73px;
-    height: 24px;
-    background: !root.enabled ? ControlStyle.disabled
-        : combo-touch.pressed ? ButtonStyle.pressed
-        : combo-popup.is-open || combo-touch.has-hover ? ButtonStyle.hover : ButtonStyle.surface;
+    width: 76px;
+    height: Theme.control-height-sm;
+    background: !root.enabled ? Theme.surface
+        : combo-touch.pressed ? Theme.wash-press
+        : combo-popup.is-open || combo-touch.has-hover ? Theme.wash-hover : Theme.surface-raised;
     outline-focused: root.enabled && combo-popup.is-open;
-    outline-color: !root.enabled ? ButtonStyle.disabled-border
+    outline-color: !root.enabled ? Theme.border
         : combo-popup.is-open ? UiSurface.focus
-        : combo-touch.pressed ? ButtonStyle.pressed-border
+        : combo-touch.pressed ? Theme.ink-muted
         : combo-touch.has-hover ? root.hover-outline-color : root.normal-outline-color;
     border-radius: UiRadius.control;
-    animate background, outline-color { duration: 120ms; }
+    animate background, outline-color { duration: Theme.motion-press; easing: ease; }
     accessible-role: combobox;
     accessible-enabled: root.enabled;
     accessible-expandable: true;
@@ -300,21 +551,22 @@ export component CompactComboBox inherits FlatSurface {
 
     Text {
         x: root.subtle ? 10px : 8px;
-        width: parent.width - self.x - (root.show-arrow ? 28px : self.x);
+        width: parent.width - self.x - (root.show-arrow ? 26px : self.x);
         height: parent.height;
         text: root.model[root.current-index];
-        color: root.enabled ? #202124 : #8b8f95;
-        font-size: root.subtle ? 12px : ImGuiFontStyle.body;
+        color: !root.enabled ? Theme.ink-subtle : Theme.ink;
+        font-family: Theme.font;
+        font-size: root.subtle ? Theme.text-caption : Theme.text-body;
         overflow: elide;
         vertical-alignment: center;
         accessible-role: none;
     }
     if root.show-arrow: Text {
-        x: parent.width - 26px;
+        x: parent.width - 24px;
         width: 18px; height: parent.height;
         // Switch glyphs so the software renderer also shows the open state.
         text: combo-popup.is-open ? FontAwesomeIcons.angle-up : FontAwesomeIcons.angle-down;
-        color: !root.enabled ? #98a2b3 : combo-popup.is-open ? UiSurface.focus : ControlStyle.icon;
+        color: !root.enabled ? Theme.ink-subtle : combo-popup.is-open ? UiSurface.focus : Theme.ink-muted;
         font-family: "Font Awesome 6 Free";
         font-weight: 900;
         font-size: 10px;
@@ -350,18 +602,16 @@ export component CompactComboBox inherits FlatSurface {
         x: 0px;
         y: root.height + 4px;
         width: root.width;
-        height: min(root.maximum-popup-height, root.model.length * 23px + 8px);
+        height: min(root.maximum-popup-height, root.model.length * 28px + 8px);
         close-policy: close-on-click-outside;
 
-        FlatSurface {
+        FloatingSurface {
             // Keep the reveal anchored to the popup's top edge while the
             // content settles downward into its final position.
             y: (1.0 - root.popup-progress) * -8px;
             width: parent.width;
             height: parent.height * root.popup-progress;
             opacity: root.popup-progress;
-            background: white;
-            outline-color: root.normal-outline-color;
             border-radius: UiRadius.menu;
             clip: true;
             Flickable {
@@ -369,24 +619,26 @@ export component CompactComboBox inherits FlatSurface {
                 width: parent.width - 8px;
                 height: max(0px, parent.height - 8px);
                 viewport-width: self.width;
-                viewport-height: root.model.length * 23px;
+                viewport-height: root.model.length * 28px;
                 for choice[index] in root.model: Rectangle {
-                    y: index * 23px;
+                    y: index * 28px;
                     width: parent.width;
-                    height: 23px;
-                    border-radius: UiRadius.control;
+                    height: 28px;
+                    border-radius: UiRadius.small;
                     background: index == root.current-index
-                        ? (option-touch.pressed ? ButtonStyle.pressed : ButtonStyle.hover)
-                        : option-touch.pressed ? ButtonStyle.pressed : option-touch.has-hover ? ButtonStyle.hover : white;
+                        ? (option-touch.pressed ? Theme.wash-press : Theme.wash-selected)
+                        : option-touch.pressed ? Theme.wash-press : option-touch.has-hover ? Theme.wash-hover : transparent;
                     Text {
-                        x: 6px; width: parent.width - 28px; height: parent.height; text: choice;
-                        color: index == root.current-index ? ControlStyle.selected-text : #202124;
-                        font-weight: index == root.current-index ? 600 : 400;
-                        font-size: root.subtle ? 12px : ImGuiFontStyle.body; overflow: elide; vertical-alignment: center;
+                        x: 8px; width: parent.width - 32px; height: parent.height; text: choice;
+                        color: index == root.current-index ? Theme.accent : Theme.ink;
+                        font-family: Theme.font;
+                        font-weight: index == root.current-index ? 500 : 400;
+                        font-size: root.subtle ? Theme.text-caption : Theme.text-body;
+                        overflow: elide; vertical-alignment: center;
                     }
                     if index == root.current-index: Text {
-                        x: parent.width - 20px; width: 14px; height: parent.height;
-                        text: FontAwesomeIcons.check; color: UiSurface.focus;
+                        x: parent.width - 22px; width: 14px; height: parent.height;
+                        text: FontAwesomeIcons.check; color: Theme.accent;
                         font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 10px;
                         horizontal-alignment: center; vertical-alignment: center;
                         accessible-role: none;
@@ -407,15 +659,6 @@ export component CompactComboBox inherits FlatSurface {
                     }
                 }
             }
-            FlatSurface {
-                width: parent.width;
-                height: parent.height;
-                background: transparent;
-                clip: true;
-                outline-color: root.normal-outline-color;
-                border-radius: UiRadius.menu;
-                z: 2;
-            }
         }
     }
 }
@@ -424,24 +667,28 @@ export component ImGuiCheckBox inherits FlatSurface {
     in-out property <bool> checked;
     in property <bool> enabled: true;
 
-    width: 21px;
-    height: 21px;
-    background: !root.enabled ? ControlStyle.disabled
-        : root.checked ? (check-touch.pressed ? #254cc0 : check-touch.has-hover ? #4574f0 : #3564e3)
-        : check-touch.pressed ? ControlStyle.pressed : check-touch.has-hover ? ControlStyle.hover : ControlStyle.surface;
-    outline-color: check-touch.has-hover && root.enabled ? UiSurface.focus : UiSurface.edge;
-    border-radius: 4px;
+    width: 16px;
+    height: 16px;
+    background: !root.enabled ? Theme.surface
+        : root.checked ? (check-touch.pressed ? Theme.accent-press : check-touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : check-touch.pressed ? Theme.wash-press : check-touch.has-hover ? Theme.wash-hover : Theme.surface-raised;
+    outline-color: !root.enabled ? Theme.border
+        : root.checked ? Theme.accent
+        : check-touch.has-hover ? Theme.border-strong : Theme.border-strong;
+    border-radius: UiRadius.small;
+    animate background, outline-color { duration: Theme.motion-press; easing: ease; }
     if root.checked: Text {
         text: FontAwesomeIcons.check;
-        color: root.enabled ? white : #8b8f95;
+        color: root.enabled ? Theme.on-accent : Theme.ink-subtle;
         font-family: "Font Awesome 6 Free";
         font-weight: 900;
-        font-size: 16px;
+        font-size: 11px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
     check-touch := TouchArea {
         enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => { root.checked = !root.checked; }
     }
 }
@@ -451,118 +698,25 @@ export component MiniToggleSwitch inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(bool);
 
-    width: 29px;
-    height: 16px;
-    background: !root.enabled ? (root.checked ? #6e9ddacc : #9a9a9acc)
-              : root.checked ? #2463c7 : #9a9a9a;
-    border-radius: 8px;
+    width: 30px;
+    height: 17px;
+    background: !root.enabled ? (root.checked ? #6e9dda80 : Theme.surface)
+              : root.checked ? Theme.accent : Theme.border-strong;
+    border-radius: self.height / 2;
+    animate background { duration: Theme.motion-move; easing: cubic-bezier(0.23, 1, 0.32, 1); }
     Rectangle {
         x: root.checked ? parent.width - self.width - 2px : 2px;
         y: 2px;
-        width: 12px;
-        height: 12px;
-        border-radius: 6px;
-        background: white;
+        width: 13px;
+        height: 13px;
+        border-radius: 7px;
+        background: root.checked ? Theme.on-accent : Theme.surface-raised;
+        animate x { duration: Theme.motion-move; easing: cubic-bezier(0.23, 1, 0.32, 1); }
     }
     TouchArea {
         enabled: root.enabled;
-        clicked => { root.checked = !root.checked; root.toggled(root.checked); }
-    }
-}
-
-export component CompactButton inherits FlatSurface {
-    in property <string> text;
-    in property <length> text-size: ImGuiFontStyle.body;
-    in property <bool> primary: false;
-    in property <bool> quiet: false;
-    in property <bool> enabled: true;
-    callback clicked;
-
-    width: 34px;
-    height: 24px;
-    background: !root.enabled ? (root.quiet ? transparent : ControlStyle.disabled)
-              : button-touch.pressed ? (root.primary ? #82b8f2 : ButtonStyle.pressed)
-              : button-touch.has-hover ? (root.primary ? #b8d9fb : ButtonStyle.hover)
-              : root.primary ? #a8d0fa : root.quiet ? transparent : ButtonStyle.surface;
-    outline-enabled: !root.quiet;
-    outline-color: !root.enabled ? ButtonStyle.disabled-border
-        : root.primary ? UiSurface.focus
-        : button-touch.pressed ? ButtonStyle.pressed-border
-        : button-touch.has-hover ? ButtonStyle.hover-border : ButtonStyle.border;
-    border-radius: UiRadius.control;
-    animate background, outline-color { duration: 100ms; }
-    Text {
-        text: root.text;
-        color: root.enabled ? #24272d : #8e9298;
-        font-size: root.text-size;
-        overflow: elide;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    button-touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
-}
-
-export component PrimaryButton inherits FlatSurface {
-    in property <string> text;
-    in property <length> text-size: 12px;
-    in property <bool> enabled: true;
-    callback clicked;
-
-    min-width: 72px;
-    height: 32px;
-    background: !root.enabled ? #b8c1d1
-              : touch.pressed ? #254cc0
-              : touch.has-hover ? #4574f0
-              : #3564e3;
-    outline-enabled: false;
-    border-radius: UiRadius.control;
-    animate background { duration: 100ms; }
-
-    Text {
-        text: root.text;
-        color: white;
-        font-size: root.text-size;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
-    }
-}
-
-export component SecondaryButton inherits FlatSurface {
-    in property <string> text;
-    in property <length> text-size: 12px;
-    in property <bool> enabled: true;
-    callback clicked;
-
-    min-width: 72px;
-    height: 32px;
-    background: !root.enabled ? ControlStyle.disabled
-              : touch.pressed ? ButtonStyle.pressed
-              : touch.has-hover ? ButtonStyle.hover : ButtonStyle.surface;
-    outline-color: !root.enabled ? ButtonStyle.disabled-border
-        : touch.pressed ? ButtonStyle.pressed-border
-        : touch.has-hover ? ButtonStyle.hover-border : ButtonStyle.border;
-    border-radius: UiRadius.control;
-    animate background, outline-color { duration: 100ms; }
-
-    Text {
-        text: root.text;
-        color: root.enabled ? #303f55 : #949aa5;
-        font-size: root.text-size;
-        font-weight: 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => { root.checked = !root.checked; root.toggled(root.checked); }
     }
 }
 
@@ -575,8 +729,9 @@ export component ToggleSwitch inherits Rectangle {
 
     width: 36px;
     height: 20px;
-    background: !root.enabled ? #d0d5dd : root.checked ? #2463c7 : #98a2b3;
+    background: !root.enabled ? Theme.surface : root.checked ? Theme.accent : Theme.border-strong;
     border-radius: self.height / 2;
+    animate background { duration: Theme.motion-move; easing: cubic-bezier(0.23, 1, 0.32, 1); }
 
     Rectangle {
         x: root.checked ? parent.width - self.width - 3px : 3px;
@@ -584,12 +739,13 @@ export component ToggleSwitch inherits Rectangle {
         width: 14px;
         height: 14px;
         border-radius: 7px;
-        background: white;
-        animate x { duration: 100ms; easing: ease-in-out; }
+        background: root.checked ? Theme.on-accent : Theme.surface-raised;
+        animate x { duration: Theme.motion-move; easing: cubic-bezier(0.23, 1, 0.32, 1); }
     }
 
     TouchArea {
         enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => {
             if root.toggle-on-click {
                 root.checked = !root.checked;
@@ -600,15 +756,7 @@ export component ToggleSwitch inherits Rectangle {
     }
 }
 
-export component SectionTitle inherits Text {
-    color: #00000080;
-    font-size: ImGuiFontStyle.section-title;
-    font-weight: 500;
-    vertical-alignment: center;
-}
-
-export component DialogSurface inherits FlatSurface {
-    background: white;
-    outline-color: UiSurface.edge;
-    border-radius: UiRadius.surface;
+export component DialogSurface inherits FloatingSurface {
+    level: 3;
+    background: Theme.surface-raised;
 }

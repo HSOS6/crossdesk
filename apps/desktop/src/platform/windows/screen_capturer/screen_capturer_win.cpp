@@ -451,6 +451,20 @@ bool ScreenCapturerWin::PrepareUnattendedDisplay() {
   return !name.empty();
 }
 
+bool ScreenCapturerWin::SetFrameRate(int fps) {
+  if (fps < 1 || fps > 144) return false;
+  std::lock_guard lock(impl_mutex_);
+  if (impl_ && !impl_->SetFrameRate(fps)) return false;
+  fps_.store(fps, std::memory_order_relaxed);
+  return true;
+}
+
+bool ScreenCapturerWin::SupportsFrameRate(int fps) const {
+  if (fps < 1 || fps > 144) return false;
+  std::lock_guard lock(impl_mutex_);
+  return impl_ && impl_->SupportsFrameRate(fps);
+}
+
 void ScreenCapturerWin::NotifyPrivacyCapture(bool running) {
   if (privacy_)
     privacy_->CaptureChanged(running);
@@ -459,7 +473,7 @@ void ScreenCapturerWin::NotifyPrivacyCapture(bool running) {
 int ScreenCapturerWin::Init(const int fps, cb_desktop_data cb) {
   ResolveVirtualDisplayMode();  // Remember the attached mode before a later unplug/reboot.
   NotifyPrivacyCapture(false);
-  fps_ = fps;
+  fps_.store(fps, std::memory_order_relaxed);
   cb_orig_ = cb;
   native_output_logged_.store(false, std::memory_order_relaxed);
   native_output_error_logged_.store(false, std::memory_order_relaxed);
@@ -567,7 +581,7 @@ int ScreenCapturerWin::Init(const int fps, cb_desktop_data cb) {
   int ret = -1;
   for (const auto backend : WindowsCaptureBackendOrder()) {
     auto candidate = CreateCaptureBackend(backend);
-    ret = candidate ? candidate->Init(fps_, cb_) : -1;
+    ret = candidate ? candidate->Init(fps_.load(std::memory_order_relaxed), cb_) : -1;
     if (ret == 0) {
       impl_ = std::move(candidate);
       break;
@@ -708,7 +722,7 @@ bool ScreenCapturerWin::TryStartBackend(
   // A candidate may deliver immediately from Start(). Publish frames only
   // after its display selection and wire aliases have been committed.
   auto committed = std::make_shared<std::atomic<bool>>(false);
-  int ret = candidate->Init(fps_, [this, committed](
+  int ret = candidate->Init(fps_.load(std::memory_order_relaxed), [this, committed](
       unsigned char* data, int size, int width, int height,
       const char* stream, const MiniRtcNativeVideoFrame* native) {
     if (committed->load(std::memory_order_acquire))
@@ -1612,7 +1626,7 @@ void ScreenCapturerWin::SecureDesktopCaptureLoop() {
   // not inherit the UI thread's WinRT apartment.
   ScopedWinRtApartment apartment;
   const int frame_interval_ms =
-      fps_ > 0 ? (std::min)(kSecureDesktopCaptureMaxIntervalMs, 1000 / fps_)
+      fps_.load(std::memory_order_relaxed) > 0 ? (std::min)(kSecureDesktopCaptureMaxIntervalMs, 1000 / fps_.load(std::memory_order_relaxed))
                : kSecureDesktopCaptureMaxIntervalMs;
   ULONGLONG last_error_tick = 0;
   ULONGLONG capture_stage_started_tick = 0;
@@ -1866,8 +1880,9 @@ void ScreenCapturerWin::SecureDesktopCaptureLoop() {
     std::string error_message;
     bool frame_delivered = false;
     const bool show_cursor = show_cursor_.load(std::memory_order_relaxed);
-    const int shared_fps = fps_ > 0
-                               ? (std::max)(kSecureDesktopCaptureMinFps, fps_)
+    const int current_fps = fps_.load(std::memory_order_relaxed);
+    const int shared_fps = current_fps > 0
+                               ? (std::max)(kSecureDesktopCaptureMinFps, current_fps)
                                : kSecureDesktopCaptureMinFps;
 
     if (secure_shared_capture_started_ &&

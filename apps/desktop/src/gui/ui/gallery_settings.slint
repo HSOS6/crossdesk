@@ -1,50 +1,92 @@
-import { UiRadius } from "ui_radius.slint";
+// DeskHub stream settings: three labelled rows, one hairline between rows.
+//
+// No card inside a card: the settings surface is the card, so each row is a
+// 36px band with a Body label on the left and a 28px group picker on the right.
+import { Theme } from "ui_theme.slint";
+import { Divider, Body } from "primitives.slint";
 import { GalleryStrings } from "device_strings.slint";
-import { SettingsGroup, SettingsRow, SettingsSelect } from "settings_controls.slint";
+import { GroupFilter } from "group_filter.slint";
+
+// One setting: label left, control right, hairline under the band.
+component SettingRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> divider: true;
+    height: 36px;
+    Body {
+        x: 0px; y: 0px;
+        width: parent.width - 240px;
+        height: parent.height;
+        text: root.label;
+        overflow: elide;
+    }
+    if root.divider: Divider {
+        y: parent.height - 1px;
+        width: parent.width;
+    }
+    @children
+}
 
 export component GallerySettings inherits Rectangle {
     in-out property <int> resolution-index: 0;
     in-out property <int> frame-rate-index: 0;
     in-out property <int> bandwidth-index: 3;
     in property <string> error;
-    SettingsGroup {
-        y: 0px; width: parent.width;
-        title: GalleryStrings.texts[145]; rows: 3;
-        SettingsRow {
-            label: GalleryStrings.texts[146];
-            label-reserve: self.width - 112px;
-            SettingsSelect {
-                border-radius: UiRadius.control;
-                x: 136px; y: 4px; width: parent.width - 150px;
-                current-index <=> root.resolution-index;
-                model: [GalleryStrings.texts[147],
-                    "320 × 180", "640 × 360", "1280 × 720", "1920 × 1080", "2560 × 1440", "3840 × 2160",
-                    GalleryStrings.texts[148]];
-            }
+
+    private property <length> control-width: min(220px, root.width - 160px);
+    private property <length> row-height: 36px;
+
+    SettingRow {
+        y: 0px;
+        width: parent.width;
+        label: GalleryStrings.texts[146];
+        GroupFilter {
+            x: parent.width - root.control-width;
+            y: (parent.height - self.height) / 2;
+            width: root.control-width;
+            height: Theme.control-height;
+            current-index <=> root.resolution-index;
+            model: [GalleryStrings.texts[147],
+                "320 × 180", "640 × 360", "1280 × 720", "1920 × 1080", "2560 × 1440", "3840 × 2160",
+                GalleryStrings.texts[148]];
         }
-        SettingsRow {
-            label: GalleryStrings.texts[149];
-            label-reserve: self.width - 112px;
-            SettingsSelect {
-                border-radius: UiRadius.control;
-                x: 136px; y: 4px; width: parent.width - 150px;
-                current-index <=> root.frame-rate-index;
-                model: [GalleryStrings.texts[150], "15 FPS", "30 FPS", "60 FPS"];
-            }
+    }
+    SettingRow {
+        y: root.row-height;
+        width: parent.width;
+        label: GalleryStrings.texts[149];
+        GroupFilter {
+            x: parent.width - root.control-width;
+            y: (parent.height - self.height) / 2;
+            width: root.control-width;
+            height: Theme.control-height;
+            current-index <=> root.frame-rate-index;
+            model: [GalleryStrings.texts[150], "15 FPS", "30 FPS", "60 FPS"];
         }
-        SettingsRow {
-            label: GalleryStrings.texts[151];
-            label-reserve: self.width - 112px; divider: false;
-            SettingsSelect {
-                border-radius: UiRadius.control;
-                x: 136px; y: 4px; width: parent.width - 150px;
-                current-index <=> root.bandwidth-index;
-                model: ["2 Mbps", "5 Mbps", "10 Mbps", "20 Mbps", "50 Mbps", "100 Mbps"];
-            }
+    }
+    SettingRow {
+        y: root.row-height * 2;
+        width: parent.width;
+        label: GalleryStrings.texts[151];
+        divider: false;
+        GroupFilter {
+            x: parent.width - root.control-width;
+            y: (parent.height - self.height) / 2;
+            width: root.control-width;
+            height: Theme.control-height;
+            current-index <=> root.bandwidth-index;
+            model: ["2 Mbps", "5 Mbps", "10 Mbps", "20 Mbps", "50 Mbps", "100 Mbps"];
         }
     }
     if root.error != "": Text {
-        x: 2px; y: 144px; width: parent.width - 4px; height: 32px;
-        text: root.error; color: #c53e3e; font-size: 11px; wrap: word-wrap;
+        x: 0px;
+        y: root.row-height * 3 + Theme.space-2;
+        width: parent.width;
+        height: 16px;
+        text: root.error;
+        color: Theme.danger;
+        font-family: Theme.font;
+        font-size: Theme.text-caption;
+        letter-spacing: Theme.text-caption-tracking;
+        wrap: word-wrap;
     }
 }

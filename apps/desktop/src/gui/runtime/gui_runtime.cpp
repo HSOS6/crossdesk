@@ -1,4 +1,7 @@
 #include "runtime/gui_runtime.h"
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+#include "runtime/network_recovery_policy.h"
+#endif
 
 #include <SDL3/SDL_timer.h>
 
@@ -44,9 +47,14 @@ GuiRuntime::GuiRuntime()
             const bool keys_released =
                 keyboard_.ReleaseRemotePressedKeys(id, "input_queue_reset");
             const bool mouse_released = devices_.ReleaseRemoteMouseButtons(id);
+#ifdef _WIN32
+            const bool touch_released = ReleaseRemoteTouch(id);
+#else
+            const bool touch_released = true;
+#endif
             std::lock_guard lock(remote_pointer_input_mutex_);
             last_remote_pointer_input_time_.erase(id);
-            return keys_released && mouse_released ? InputOutcome::applied
+            return keys_released && mouse_released && touch_released ? InputOutcome::applied
                                                    : InputOutcome::failed;
           },
           [](const std::string& id, int64_t queued_ms, int64_t execution_ms,
@@ -63,14 +71,38 @@ GuiRuntime::GuiRuntime()
 #endif
             return devices_.ReleaseRemoteMouseButtons(id, mask)
                        ? InputOutcome::applied : InputOutcome::failed;
-          }) {}
+          }) {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+  const auto pending = network_change_pending_;
+  const auto changed_at = network_change_at_ms_;
+  network_monitor_ = std::make_unique<NetworkMonitor>(
+      CreatePlatformNetworkChangeSource(), [pending, changed_at] {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        changed_at->store(timestamp, std::memory_order_relaxed);
+        pending->store(true, std::memory_order_release);
+      });
+  if (!network_monitor_->Start()) {
+    LOG_WARN("Windows network change monitor could not start");
+    network_monitor_.reset();
+  }
+#endif
+}
 
 GuiRuntime::~GuiRuntime() {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+  // Stop unregisters OS notifications and joins the debounce worker. The
+  // worker callback only owns shared latches, never this runtime or a peer.
+  if (network_monitor_) network_monitor_->Stop();
+  network_change_pending_->store(false, std::memory_order_release);
+#endif
   {
     std::lock_guard lock(automation_mutex_);
     automation_closing_ = true;
     automation_tasks_.clear();
   }
+  // Join before any provider dependencies or transport state are destroyed.
+  quick_apps_worker_.Stop();
   remote_input_.Stop();
 #if _WIN32
   windows_rdp_handoff_allowed_->store(false, std::memory_order_relaxed);
@@ -83,6 +115,30 @@ GuiRuntime::~GuiRuntime() {
   WaitForSessionCleanup();
   RestoreHostDisplayResolutions(true);
 }
+
+#ifdef _WIN32
+bool GuiRuntime::ReleaseRemoteTouch(const std::string& id) {
+  std::lock_guard lock(touch_transport_mutex_);
+  const auto owner = touch_owner_keys_.find(id);
+  if (owner == touch_owner_keys_.end()) return true;
+  const auto route = touch_service_routes_.find(owner->second);
+  const bool has_service = route != touch_service_routes_.end() && route->second;
+  const auto service = has_service ? nlohmann::json::parse(devices_.ReleaseServiceTouch(owner->second),nullptr,false) : nlohmann::json{};
+  const bool local_released = remote_touch_.Release(owner->second);
+  const bool service_released = !has_service || (service.is_object() && service.value("ok",false));
+  if (!local_released || !service_released) return false;
+  touch_service_routes_.erase(owner->second); touch_owner_keys_.erase(owner);
+  if (touch_exclusive_controller_ == id) touch_exclusive_controller_.clear();
+  // Retain last sequence until transport epoch changes; cleanup is not replay permission.
+  return true;
+}
+bool GuiRuntime::TouchInputAvailable() {
+  // Advertise the same route ApplyRemoteInput will actually use.
+  if (!unattended_host_ && RemoteSystemUserContext()) return remote_touch_.Available();
+  const auto service = nlohmann::json::parse(devices_.QueryServiceTouchSupport(),nullptr,false);
+  return service.is_object() && service.value("ok",false) && service.value("touch",false);
+}
+#endif
 
 void GuiRuntime::SendRemoteInput(const RemoteAction& action, float wheel_delta) {
   const bool mouse = action.type == ControlType::mouse;
@@ -202,6 +258,8 @@ bool GuiRuntime::PublishSharedIdentity(bool include_config) {
 }
 
 int GuiRuntime::CreateConnectionPeer() {
+  // Never turn a damaged/conflicting user-local identity into a fresh registration.
+  if (!settings_.PrepareIdentityForConnection()) return -1;
   // Tick retries after the old peer's leave notification and socket shutdown.
   if (connection_peer_cleanup_.valid()) return 0;
   {
@@ -350,6 +408,10 @@ int GuiRuntime::CreateConnectionPeer() {
   // The previous peer may have left a terminal status behind. Reset it before
   // Init() starts emitting callbacks for the newly selected server.
   signal_connected_ = false;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+  signal_was_connected_.store(false, std::memory_order_release);
+  network_recovery_attempted_.store(false, std::memory_order_release);
+#endif
   device_presence_cache_.SetSignalConnected(false);
   need_to_send_recent_connections_ = true;
   signal_status_ = MiniRtcSignalStatus::MiniRtcSignalConnecting;

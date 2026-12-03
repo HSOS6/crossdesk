@@ -1,11 +1,21 @@
-// Flat surfaces share solid outlines in software and GPU renderers.
-// Interaction states use their actual colors, including focus and validation.
+// Surfaces and edges. Every colour is a Theme token; a surface at rest is a
+// hairline border on a ground one step off the canvas, never a blurred shadow.
+// Only floating layers (menus, dialogs, toasts) cast a shadow.
+import { Theme } from "ui_theme.slint";
+
 export global UiSurface {
-    out property <color> edge: #d7dfe9;
-    out property <color> hover: #8eabd2;
-    out property <color> focus: #3564e3;
-    out property <color> error: #d65252;
-    out property <color> separator: #e1e7ef;
+    // Legacy names kept for every existing call site, now token-driven.
+    out property <color> edge: Theme.border;
+    out property <color> edge-strong: Theme.border-strong;
+    out property <color> hairline: Theme.hairline;
+    out property <color> hover: Theme.wash-hover;
+    out property <color> pressed: Theme.wash-press;
+    out property <color> selected: Theme.wash-selected;
+    out property <color> focus: Theme.focus-ring;
+    out property <color> error: Theme.danger;
+    out property <color> separator: Theme.hairline;
+    out property <color> raised: Theme.surface-raised;
+    out property <color> sunken: Theme.surface-sunken;
 }
 
 export component FlatSurface inherits Rectangle {
@@ -13,7 +23,7 @@ export component FlatSurface inherits Rectangle {
     in property <bool> outline-enabled: true;
     in property <bool> outline-focused: false;
     border-width: !root.outline-enabled ? 0px : root.outline-focused ? 2px : 1px;
-    border-color: root.outline-color;
+    border-color: root.outline-focused ? UiSurface.focus : root.outline-color;
     border-top-left-radius: root.border-radius;
     border-top-right-radius: root.border-radius;
     border-bottom-left-radius: root.border-radius;
@@ -32,4 +42,55 @@ export component SurfaceSeparator inherits Rectangle {
         height: root.vertical ? root.height : 1px;
         background: root.outline-color;
     }
+}
+
+// A 1px line between rows of content. Never between sections: sections are
+// separated by space or a ground change.
+export component Hairline inherits Rectangle {
+    in property <bool> vertical: false;
+    in property <color> line-color: Theme.hairline;
+    height: 1px;
+    width: 100%;
+    background: root.line-color;
+}
+
+// The one card: surface one step off the canvas, hairline edge, radius 12,
+// no shadow at rest. Nesting deeper than two levels is not allowed.
+export component Card inherits Rectangle {
+    in property <length> inset: Theme.card-padding;
+    in property <color> fill: Theme.surface;
+    in property <color> edge-color: Theme.border;
+    in property <bool> outline-enabled: true;
+    in property <length> corner-radius: Theme.radius-lg;
+
+    background: root.fill;
+    border-width: root.outline-enabled ? 1px : 0px;
+    border-color: root.edge-color;
+    border-radius: root.corner-radius;
+
+    @children
+}
+
+// A floating layer: menu, popover, dialog, toast. The only place a shadow is
+// allowed, plus a 1px border so it holds on a dark ground.
+export component FloatingSurface inherits FlatSurface {
+    in property <int> level: 2;   // 2 = menu/popover/toast, 3 = dialog
+    in property <color> fill: Theme.surface-raised;
+
+    background: root.fill;
+    outline-color: Theme.border;
+    border-radius: Theme.radius-lg;
+    drop-shadow-color: root.level >= 3 ? Theme.shadow-3-color : Theme.shadow-2-color;
+    drop-shadow-blur: root.level >= 3 ? Theme.shadow-3-blur : Theme.shadow-2-blur;
+    drop-shadow-offset-y: root.level >= 3 ? Theme.shadow-3-offset : Theme.shadow-2-offset;
+}
+
+// Status dot + word. Colour never carries the meaning alone.
+export component StatusDot inherits Rectangle {
+    in property <color> dot-color: Theme.success;
+    in property <length> size: 6px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.dot-color;
 }

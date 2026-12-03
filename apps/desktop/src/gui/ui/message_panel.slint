@@ -1,9 +1,12 @@
-import { SurfaceSeparator, FlatSurface, UiSurface } from "ui_surface.slint";
-import { UiRadius } from "ui_radius.slint";
+// Announcements: a two-column reading dialog. The left column is the list (44px
+// rows, accent dot for unread), the right one is the selected announcement.
+// One decision per screen: the accent button marks everything read.
 import { ScrollView } from "std-widgets.slint";
-import { IconButton, FontAwesomeIcons, ControlStyle } from "common.slint";
-import { SettingsDialog, SettingsButton } from "settings_controls.slint";
-import { WorkbenchStyle } from "workbench_controls.slint";
+import { Btn as PrimaryButton, BtnOutline as SecondaryButton, Link as TextButton, Muted as HintText, Floating as DialogSurface } from "primitives.slint";
+import { IconButton } from "uu_kit.slint";
+import { Ico } from "uu_icons.slint";
+import { Hairline } from "ui_surface.slint";
+import { Theme } from "ui_theme.slint";
 import "../assets/fonts/message_spacing.ttf";
 
 export struct AnnouncementItem {
@@ -32,7 +35,168 @@ export global MessageStrings {
     in-out property <string> cancel: "Cancel";
 }
 
-export component MessagePanel inherits SettingsDialog {
+// Shared dialog frame: title (20/500) + one caption line, a status line, a
+// hairline and a right-aligned action row with one outline and one accent
+// button. Enters on opacity only (250ms), leaves on opacity (200ms).
+component PanelShell inherits DialogSurface {
+    background: Theme.surface;
+    border-radius: Theme.radius-lg;
+    level: 3;
+    in property <string> title;
+    in property <string> caption;
+    in property <string> close-label;
+    in property <bool> show-close-button: true;
+    in property <int> badge-count;
+    in property <string> badge-label;
+    in property <string> header-status;
+    in property <string> action-text;
+    in property <bool> action-enabled: true;
+    in property <string> status-text;
+    in property <bool> status-danger: false;
+
+    out property <length> inset: Theme.space-5;
+    out property <length> content-top: root.inset + 28px
+        + (root.caption == "" ? 0px : Theme.space-1 + 18px) + Theme.space-3;
+    out property <length> action-y: root.height - root.inset - Theme.control-height;
+    out property <length> divider-y: root.action-y - Theme.space-3 - 1px;
+    out property <length> content-bottom: root.divider-y - Theme.space-3
+        - (root.status-text == "" ? 0px : 18px + Theme.space-2);
+
+    callback action;
+    callback close;
+
+    private property <bool> revealed: false;
+    private property <bool> closing: false;
+    opacity: root.revealed ? 1 : 0;
+    animate opacity {
+        duration: root.revealed ? Theme.motion-panel : Theme.motion-move;
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    reveal-timer := Timer {
+        interval: 16ms;
+        running: !root.revealed && !root.closing;
+        triggered => { root.revealed = true; }
+    }
+    close-timer := Timer {
+        interval: Theme.motion-move;
+        running: root.closing;
+        triggered => { root.close(); }
+    }
+    public function begin-close() {
+        root.closing = true;
+        root.revealed = false;
+    }
+
+    title-label := Text {
+        x: root.inset;
+        y: root.inset;
+        width: min(self.preferred-width, parent.width - 2 * root.inset - 48px);
+        height: 28px;
+        text: root.title;
+        color: Theme.ink;
+        font-family: Theme.font;
+        font-size: Theme.t-page;
+        font-weight: Theme.text-title-weight;
+        letter-spacing: Theme.text-title-tracking;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.badge-count > 0: Rectangle {
+        x: title-label.x + title-label.width + Theme.space-2;
+        y: root.inset + Theme.space-1;
+        width: max(24px, badge-text.preferred-width + 14px);
+        height: 20px;
+        border-radius: 10px;
+        background: Theme.wash-selected;
+        accessible-role: text;
+        accessible-label: root.badge-label;
+        badge-text := Text {
+            width: parent.width;
+            height: parent.height;
+            text: "" + root.badge-count;
+            color: Theme.accent;
+            font-family: Theme.font;
+            font-size: Theme.text-micro;
+            font-weight: Theme.text-micro-weight;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    if root.header-status != "": HintText {
+        x: parent.width - root.inset - (root.show-close-button ? 36px : 0px) - self.preferred-width;
+        y: root.inset;
+        height: 28px;
+        text: root.header-status;
+    }
+    if root.show-close-button: IconButton {
+        x: parent.width - root.inset - 28px;
+        y: root.inset;
+        width: 28px;
+        height: 28px;
+        icon: Ico.close;
+        icon-size: Theme.icon-sm;
+        tint: Theme.ink-muted;
+        tooltip: root.close-label;
+        accessible-role: button;
+        accessible-label: root.close-label;
+        accessible-action-default => { root.begin-close(); }
+        clicked => { root.begin-close(); }
+    }
+    if root.caption != "": HintText {
+        x: root.inset;
+        y: root.inset + 28px + Theme.space-1;
+        width: parent.width - 2 * root.inset;
+        height: 20px;
+        text: root.caption;
+        overflow: elide;
+    }
+    if root.status-text != "": Text {
+        x: root.inset;
+        y: root.content-bottom - 18px;
+        width: parent.width - 2 * root.inset;
+        height: 16px;
+        text: root.status-text;
+        color: root.status-danger ? Theme.danger : Theme.ink-muted;
+        font-family: Theme.font;
+        font-size: Theme.text-caption;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    footer := Rectangle {
+        x: 0px;
+        y: root.divider-y;
+        width: 100%;
+        height: root.height - self.y;
+        background: Theme.surface;
+        border-bottom-left-radius: Theme.radius-lg;
+        border-bottom-right-radius: Theme.radius-lg;
+        Rectangle { width: parent.width; height: 1px; background: Theme.border; }
+        accessible-role: none;
+    }
+    action-row := HorizontalLayout {
+        x: root.inset;
+        y: root.action-y;
+        width: parent.width - 2 * root.inset;
+        height: Theme.control-height;
+        alignment: end;
+        spacing: Theme.space-2;
+        if root.action-text != "": PrimaryButton {
+            width: 152px;
+            text: root.action-text;
+            enabled: root.action-enabled;
+            clicked => { root.action(); }
+        }
+        SecondaryButton {
+            width: 96px;
+            text: root.close-label != "" ? root.close-label : "Close";
+            clicked => { root.begin-close(); }
+        }
+    }
+    @children
+}
+
+export component MessagePanel inherits PanelShell {
     in property <[AnnouncementItem]> items;
     in property <int> unread-count;
     in property <int> total;
@@ -57,6 +221,7 @@ export component MessagePanel inherits SettingsDialog {
         : root.read-save-failed ? MessageStrings.read-save-error : "";
     private property <string> pending-delete-id;
     private property <string> pending-delete-revision;
+    private property <length> notice-height: root.notice-text == "" ? 0px : 22px;
     function request-delete(id: string, revision: string) {
         root.pending-delete-id = id;
         root.pending-delete-revision = revision;
@@ -67,166 +232,246 @@ export component MessagePanel inherits SettingsDialog {
         key-pressed(event) => {
             if event.text == Key.Escape {
                 if root.pending-delete-id != "" { root.pending-delete-id = ""; }
-                else { root.close(); }
+                else { root.begin-close(); }
                 return accept;
             }
             return reject;
         }
     }
     title: MessageStrings.messages;
+    caption: "" + root.unread-count + " " + MessageStrings.unread + " · " + root.total + " " + MessageStrings.messages;
     close-label: MessageStrings.close;
     badge-count: root.unread-count;
     badge-label: MessageStrings.unread + " " + root.unread-count;
     header-status: root.loading ? MessageStrings.loading : "";
     action-text: MessageStrings.read-all;
     action-enabled: root.loaded && !root.loading && root.unread-count > 0;
-    action => { root.read-all(); }
+    action => { root.read-all(); };
+
+    // ---- error line --------------------------------------------------------
     notice := Rectangle {
-        x: 24px; y: root.content-top; width: parent.width - 48px;
-        height: root.notice-text == "" ? 0px : notice-label.preferred-height + 20px;
+        x: root.inset;
+        y: root.content-top;
+        width: parent.width - 2 * root.inset;
+        height: root.notice-height;
         visible: root.notice-text != "";
-        border-radius: UiRadius.control; background: #fef2f2;
+        clip: true;
         notice-label := Text {
-            x: 10px; y: 10px; width: parent.width - 20px;
-            height: self.preferred-height;
-            text: root.notice-text; font-size: 12px; wrap: word-wrap; color: #b3261e;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 16px;
+            text: root.notice-text;
+            color: Theme.danger;
+            font-family: Theme.font;
+            font-size: Theme.text-caption;
+            vertical-alignment: center;
+            overflow: elide;
         }
     }
-    message-content := FlatSurface {
-        x: 24px; y: root.content-top + (root.notice-text == "" ? 0px : notice.height + 12px);
-        width: parent.width - 48px; height: parent.height - self.y - 24px;
-        background: WorkbenchStyle.surface;
-        border-radius: UiRadius.surface; outline-color: UiSurface.edge;
-        if root.items.length > 0 || root.selected-id != "": Rectangle {
-            x: 1px; y: 1px; width: content-divider.x - 1px; height: parent.height - 2px;
-            background: WorkbenchStyle.field-surface;
-            border-top-left-radius: UiRadius.surface - 1px;
-            border-bottom-left-radius: UiRadius.surface - 1px;
+
+    // ---- two columns -------------------------------------------------------
+    message-content := Rectangle {
+        x: root.inset;
+        y: root.content-top + root.notice-height;
+        width: parent.width - 2 * root.inset;
+        height: max(0px, root.content-bottom - self.y);
+
+        empty-state := HintText {
+            visible: root.items.length == 0 && root.selected-id == "";
+            width: parent.width;
+            height: parent.height;
+            text: root.loading ? MessageStrings.loading : MessageStrings.empty;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
         }
-        announcement-list := Rectangle {
-            x: 8px; y: 8px; width: 176px; height: parent.height - 16px;
-            announcements-scroll := ScrollView {
-                width: parent.width; height: parent.height;
-                viewport-width: self.width - 10px;
-                viewport-height: announcement-entries.preferred-height;
-                horizontal-scrollbar-policy: always-off;
-                vertical-scrollbar-policy: as-needed;
-                announcement-entries := VerticalLayout {
-                    width: announcements-scroll.viewport-width; spacing: 10px; padding: 0px;
-                    alignment: start;
-                    for item in root.items: FlatSurface {
-                        height: 64px;
-                        background: root.selected-id == item.id
-                            ? (entry-touch.pressed ? ControlStyle.selected-pressed : entry-touch.has-hover ? ControlStyle.selected-hover : ControlStyle.selected)
-                            : entry-touch.pressed ? WorkbenchStyle.pressed-surface
-                            : entry-touch.has-hover ? WorkbenchStyle.hover-surface : WorkbenchStyle.surface;
-                        border-radius: UiRadius.control;
-                        outline-color: root.selected-id == item.id ? UiSurface.focus : UiSurface.edge;
-                        Text {
-                            x: 10px; y: 9px; width: parent.width - 30px; height: 20px;
-                            text: item.title; overflow: elide; font-size: 13px;
-                            font-weight: item.read ? 400 : 600;
-                            color: root.selected-id == item.id ? ControlStyle.selected-text : WorkbenchStyle.text;
-                            vertical-alignment: center;
-                        }
-                        if !item.read: Rectangle {
-                            x: parent.width - 15px; y: 16px; width: 6px; height: 6px;
-                            border-radius: 3px; background: WorkbenchStyle.accent;
-                            accessible-role: none;
-                        }
-                        Text {
-                            x: 10px; y: 35px; width: parent.width - 20px; height: 18px;
-                            text: item.date; color: WorkbenchStyle.muted; font-size: 11px;
-                            overflow: elide; vertical-alignment: center;
-                        }
-                        accessible-role: button;
-                        accessible-label: item.title + " " + (item.read ? MessageStrings.read : MessageStrings.unread);
-                        accessible-action-default => { root.open-message(item.id, item.revision); }
-                        entry-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open-message(item.id, item.revision); }
+
+        list-column := Rectangle {
+            x: 0px; y: 0px;
+            width: 188px;
+            height: parent.height;
+            clip: true;
+            visible: root.items.length > 0 || root.selected-id != "";
+            announcement-list := Rectangle {
+                x: 0px; y: 0px;
+                width: parent.width;
+                height: parent.height;
+                announcements-scroll := ScrollView {
+                    x: 0px; y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    viewport-width: self.visible-width;
+                    viewport-height: announcement-entries.preferred-height;
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: as-needed;
+                    announcement-entries := VerticalLayout {
+                        x: 0px; y: 0px;
+                        width: announcements-scroll.visible-width;
+                        spacing: 0px;
+                        for item[index] in root.items: Rectangle {
+                            height: 48px;
+                            border-radius: Theme.radius-sm;
+                            background: root.selected-id == item.id
+                                ? (entry-touch.pressed ? Theme.wash-press : Theme.wash-selected)
+                                : entry-touch.pressed ? Theme.wash-press
+                                : entry-touch.has-hover ? Theme.wash-hover : transparent;
+                            Text {
+                                x: 8px;
+                                y: 4px;
+                                width: parent.width - 24px;
+                                height: 20px;
+                                text: item.title;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                color: Theme.ink;
+                                font-family: Theme.font;
+                                font-size: Theme.text-body;
+                                font-weight: item.read ? Theme.text-body-weight : Theme.text-label-weight;
+                            }
+                            HintText {
+                                x: 8px;
+                                y: 23px;
+                                width: parent.width - 24px;
+                                height: 16px;
+                                text: item.date;
+                                overflow: elide;
+                            }
+                            if !item.read: Rectangle {
+                                x: parent.width - 14px;
+                                y: parent.height / 2 - 3px;
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.accent;
+                                accessible-role: none;
+                            }
+                            if index < root.items.length - 1: Hairline {
+                                y: parent.height - 1px;
+                            }
+                            accessible-role: button;
+                            accessible-label: item.title + " " + (item.read ? MessageStrings.read : MessageStrings.unread);
+                            accessible-action-default => { root.open-message(item.id, item.revision); }
+                            entry-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-message(item.id, item.revision); }
+                            }
                         }
                     }
                 }
             }
         }
-        if root.items.length == 0 && root.total == 0 && root.loaded && root.connected && !root.loading && !root.failed: Text {
-            x: 24px; width: parent.width - 48px; height: parent.height;
-            text: MessageStrings.empty; wrap: word-wrap;
-            color: WorkbenchStyle.muted; font-size: 13px;
-            horizontal-alignment: center; vertical-alignment: center;
-        }
-        content-divider := SurfaceSeparator {
-            x: announcement-list.x + announcement-list.width + 8px;
-            y: 1px; width: 1px; height: parent.height - 2px;
-            vertical: true; outline-color: UiSurface.separator;
+
+        content-divider := Rectangle {
+            x: 188px + Theme.space-3;
+            y: 0px;
+            width: 1px;
+            height: parent.height;
+            background: Theme.hairline;
             visible: root.items.length > 0 || root.selected-id != "";
             accessible-role: none;
         }
+
         announcement-details := Rectangle {
-            x: content-divider.x + 17px; y: 16px;
-            width: parent.width - self.x - 16px; height: parent.height - 32px;
+            x: content-divider.x + Theme.space-3;
+            y: 0px;
+            width: max(0px, parent.width - self.x);
+            height: parent.height;
             clip: true;
-            if root.selected-id == "" && root.items.length > 0: Text {
-                width: parent.width; height: parent.height;
-                text: MessageStrings.select-message; color: WorkbenchStyle.muted; font-size: 13px;
-                wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center;
+
+            if root.selected-id == "" && root.items.length > 0: HintText {
+                width: parent.width;
+                height: parent.height;
+                text: MessageStrings.select-message;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
             }
-            if root.selected-id != "": details-scroll := ScrollView {
-                width: parent.width; height: parent.height;
-                viewport-width: self.width - 12px;
-                viewport-height: details-content.preferred-height;
-                horizontal-scrollbar-policy: always-off;
-                vertical-scrollbar-policy: as-needed;
-                details-content := VerticalLayout {
-                    width: details-scroll.viewport-width; padding: 0px; padding-bottom: 4px;
-                    spacing: 14px; alignment: start;
-                    Rectangle {
-                        height: max(28px, selected-heading.preferred-height);
-                        selected-heading := VerticalLayout {
-                            x: 0px; y: 0px;
-                            width: parent.width - 40px; height: self.preferred-height;
-                            padding: 0px; spacing: 6px;
-                            Text {
-                                vertical-stretch: 0; text: root.selected-title; wrap: word-wrap;
-                                font-size: 16px; font-weight: 600; color: WorkbenchStyle.text;
-                            }
-                            Text {
-                                vertical-stretch: 0; text: root.selected-date;
-                                accessible-label: root.selected-date + " · " + (root.selected-read ? MessageStrings.read : MessageStrings.unread);
-                                color: WorkbenchStyle.muted; font-size: 11px; wrap: word-wrap;
-                            }
-                        }
-                        IconButton {
-                            x: parent.width - self.width; y: 0px; width: 28px; height: 28px;
-                            icon: FontAwesomeIcons.trash-can; icon-size: 12px;
-                            icon-color: WorkbenchStyle.muted; danger: true;
-                            normal-background: ControlStyle.surface;
-                            accessible-role: button;
-                            accessible-label: MessageStrings.delete-message + " " + root.selected-title;
-                            accessible-action-default => { root.request-delete(root.selected-id, root.selected-revision); }
-                            clicked => { root.request-delete(root.selected-id, root.selected-revision); }
-                        }
+
+            if root.selected-id != "": Rectangle {
+                x: 0px; y: 0px;
+                width: parent.width;
+                height: parent.height;
+
+                selected-heading := Rectangle {
+                    x: 0px; y: 0px;
+                    width: parent.width;
+                    height: max(28px, title-text.preferred-height + 2px + 16px);
+                    delete-link := TextButton {
+                        x: parent.width - self.width;
+                        y: 0px;
+                        text: MessageStrings.delete-message;
+                        danger: true;
+                        accessible-role: button;
+                        accessible-label: MessageStrings.delete-message + " " + root.selected-title;
+                        accessible-action-default => { root.request-delete(root.selected-id, root.selected-revision); }
+                        clicked => { root.request-delete(root.selected-id, root.selected-revision); }
                     }
-                    SurfaceSeparator { height: 1px; outline-color: UiSurface.separator; }
-                    if root.connected && root.failed: SettingsButton {
-                        text: MessageStrings.retry;
-                        clicked => { root.open-message(root.selected-id, root.selected-revision); }
+                    title-text := Text {
+                        x: 0px;
+                        y: 0px;
+                        width: delete-link.x - Theme.space-3;
+                        height: self.preferred-height;
+                        text: root.selected-title;
+                        wrap: word-wrap;
+                        color: Theme.ink;
+                        font-family: Theme.font;
+                        font-size: Theme.text-heading;
+                        font-weight: Theme.text-heading-weight;
+                        letter-spacing: Theme.text-heading-tracking;
                     }
-                    StyledText {
-                        vertical-stretch: 0;
-                        text: root.selected-body;
-                        default-color: WorkbenchStyle.text; default-font-size: 13px;
-                        // Metrics-only family provides 1.5em line height; visible
-                        // glyphs continue to use Slint's normal font fallback.
-                        default-font-family: "CrossDesk Message Spacing";
-                        link-color: WorkbenchStyle.accent;
-                        link-clicked(url) => { root.open-link(url); }
+                    HintText {
+                        x: 0px;
+                        y: title-text.height + 2px;
+                        width: parent.width;
+                        height: 16px;
+                        text: root.selected-date;
+                        overflow: elide;
+                        accessible-label: root.selected-date + " · "
+                            + (root.selected-read ? MessageStrings.read : MessageStrings.unread);
+                    }
+                }
+
+                if root.connected && root.failed: SecondaryButton {
+                    x: 0px;
+                    y: selected-heading.height + Theme.space-3;
+                    width: 88px;
+                    text: MessageStrings.retry;
+                    clicked => { root.open-message(root.selected-id, root.selected-revision); }
+                }
+
+                details-scroll := ScrollView {
+                    x: 0px;
+                    y: selected-heading.height + Theme.space-3
+                        + (root.connected && root.failed ? Theme.control-height + Theme.space-3 : 0px);
+                    width: parent.width;
+                    height: max(0px, parent.height - self.y);
+                    viewport-width: self.visible-width;
+                    viewport-height: details-content.preferred-height;
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: as-needed;
+                    details-content := VerticalLayout {
+                        width: details-scroll.visible-width;
+                        padding: 0px;
+                        padding-bottom: Theme.space-2;
+                        spacing: Theme.space-3;
+                        StyledText {
+                            vertical-stretch: 0;
+                            text: root.selected-body;
+                            default-color: Theme.ink;
+                            default-font-size: Theme.text-body;
+                            // Metrics-only family provides 1.5em line height; visible
+                            // glyphs continue to use Slint's normal font fallback.
+                            default-font-family: "CrossDesk Message Spacing";
+                            link-color: Theme.accent;
+                            link-clicked(url) => { root.open-link(url); }
+                        }
                     }
                 }
             }
         }
     }
+
     Timer {
         interval: 100ms;
         running: root.connected && !root.loading && !root.failed
@@ -235,41 +480,28 @@ export component MessagePanel inherits SettingsDialog {
             && announcements-scroll.viewport-height + announcements-scroll.viewport-y <= announcements-scroll.height + 80px;
         triggered => { root.load-more(); }
     }
+
+    // ---- delete confirmation ----------------------------------------------
     if root.pending-delete-id != "": Rectangle {
-        background: #15223850; border-radius: root.border-radius; z: 30;
+        background: Theme.scrim;
+        border-radius: root.border-radius;
+        z: 30;
         TouchArea { clicked => { confirmation-keys.focus(); } }
-        SettingsDialog {
+        PanelShell {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: min(360px, root.width - 48px);
-            height: self.content-top + confirmation-content.preferred-height + 24px;
+            width: min(360px, root.width - Theme.space-6);
+            height: 196px;
             title: MessageStrings.delete-title;
+            caption: MessageStrings.delete-confirmation;
             close-label: MessageStrings.cancel;
-            close => { root.pending-delete-id = ""; }
-            confirmation-content := VerticalLayout {
-                x: 24px; y: parent.content-top; width: parent.width - 48px;
-                height: self.preferred-height;
-                padding: 0px; spacing: 24px;
-                Text { text: MessageStrings.delete-confirmation; font-size: 13px; color: WorkbenchStyle.text; wrap: word-wrap; }
-                HorizontalLayout {
-                    alignment: end; spacing: 8px;
-                    cancel-delete-button := SettingsButton {
-                        width: 88px; text: MessageStrings.cancel;
-                        accessible-role: button; accessible-label: MessageStrings.cancel;
-                        accessible-action-default => { cancel-delete-button.clicked(); }
-                        clicked => { root.pending-delete-id = ""; }
-                    }
-                    confirm-delete-button := SettingsButton {
-                        width: 88px; text: MessageStrings.delete-message; primary: true;
-                        accessible-role: button; accessible-label: MessageStrings.delete-title;
-                        accessible-action-default => { confirm-delete-button.clicked(); }
-                        clicked => {
-                            root.delete-message(root.pending-delete-id, root.pending-delete-revision);
-                            root.pending-delete-id = "";
-                        }
-                    }
-                }
+            show-close-button: false;
+            action-text: MessageStrings.delete-message;
+            action => {
+                root.delete-message(root.pending-delete-id, root.pending-delete-revision);
+                root.pending-delete-id = "";
             }
+            close => { root.pending-delete-id = ""; }
         }
     }
 }

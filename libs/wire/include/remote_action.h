@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <remote_cursor_shape.h>
+#include <video_frame_rates.h>
 #include <display_resolution.h>
 
 namespace crossdesk {
@@ -36,6 +37,8 @@ enum ControlType {
   video_codec_status = 14,
   display_resolution = 15,
   display_resolution_status = 16,
+  relative_mouse = 17,
+  touch = 18,
 };
 
 enum MouseFlag {
@@ -59,6 +62,41 @@ struct Mouse {
   int s;
   MouseFlag flag;
 };
+
+// Version 1 carries physical relative deltas, never normalized coordinates.
+struct RelativeMouse {
+  int dx;
+  int dy;
+  int s;
+  MouseFlag flag;
+};
+inline bool ValidRelativeMouse(const RelativeMouse& value) {
+  return value.dx >= -32767 && value.dx <= 32767 &&
+         value.dy >= -32767 && value.dy <= 32767 &&
+         value.s >= -120 && value.s <= 120 &&
+         value.flag >= MouseFlag::move && value.flag <= MouseFlag::wheel_horizontal;
+}
+
+enum class TouchPhase { down = 0, update = 1, up = 2 };
+struct TouchContact { int id; int x; int y; TouchPhase phase; };
+struct TouchFrame {
+  uint32_t seq = 0;
+  int display_id = 0;
+  bool cancel = false;
+  std::vector<TouchContact> contacts;
+};
+inline bool ValidTouchFrame(const TouchFrame& value) {
+  if (!value.seq || value.display_id < 0 || value.display_id > 7 ||
+      value.contacts.size() > 10 || (value.cancel ? !value.contacts.empty() : value.contacts.empty())) return false;
+  uint32_t ids = 0;
+  for (const auto& contact : value.contacts) {
+    if (contact.id < 0 || contact.id > 31 || contact.x < 0 || contact.x > 65535 ||
+        contact.y < 0 || contact.y > 65535 || contact.phase < TouchPhase::down || contact.phase > TouchPhase::up ||
+        (ids & (uint32_t(1) << contact.id))) return false;
+    ids |= uint32_t(1) << contact.id;
+  }
+  return true;
+}
 
 struct Key {
   std::size_t key_value;
@@ -142,6 +180,10 @@ struct HostInfo {
   // Optional capability; absent in legacy desktop and web host information.
   bool supports_privacy_screen;
   bool supports_video_settings;
+  // Optional capability; missing/false means 30/60 FPS only.
+  bool supports_high_frame_rate;
+  bool supports_relative_mouse;
+  bool supports_touch_input;
   bool supports_video_codec_status;
   bool supports_text_input;
   bool supports_deskhub_preview;
@@ -184,7 +226,7 @@ struct PrivacyStatus {
 
 struct VideoSettings {
   int quality;     // 0: low, 1: medium, 2: high
-  int frame_rate;  // 30 or 60
+  int frame_rate;  // One of kVideoFrameRates
   int preference;  // 0: frame rate, 1: quality, 2: balanced
   uint32_t request_id;
   bool accepted;  // Only meaningful in video_settings_status.
@@ -196,7 +238,7 @@ struct VideoCodecStatus {
 
 inline bool ValidVideoSettings(const VideoSettings& settings) {
   return settings.quality >= 0 && settings.quality <= 2 &&
-         (settings.frame_rate == 30 || settings.frame_rate == 60) &&
+         IsVideoFrameRate(settings.frame_rate) &&
          settings.preference >= 0 && settings.preference <= 2;
 }
 
@@ -206,6 +248,7 @@ struct RemoteAction {
   ControlType type = ControlType::invalid;
   union {
     Mouse m;
+    RelativeMouse rm;
     Key k;
     KeyboardState ks;
     CursorState cs;
@@ -222,6 +265,9 @@ struct RemoteAction {
 
   // Committed UTF-8 text. Kept outside the POD union for automatic ownership.
   std::string text;
+  TouchFrame touch;
+  // Local queue metadata only; never serialized or accepted from the wire.
+  uint64_t local_transport_epoch = 0;
   // Optional host information extension, also returned with resolution status.
   std::vector<DisplayResolutionInfo> display_resolutions;
   DisplayResolutionChange resolution_change;

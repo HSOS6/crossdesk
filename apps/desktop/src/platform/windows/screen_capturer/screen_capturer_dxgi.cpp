@@ -67,7 +67,7 @@ ScreenCapturerDxgi::~ScreenCapturerDxgi() {
 }
 
 int ScreenCapturerDxgi::Init(const int fps, cb_desktop_data cb) {
-  fps_ = fps;
+  fps_.store(fps > 0 ? fps : 60, std::memory_order_relaxed);
   callback_ = cb;
   if (!callback_) {
     LOG_ERROR("DXGI: callback is null");
@@ -459,10 +459,25 @@ bool ScreenCapturerDxgi::ConvertFrame(int frame_monitor, const FrameCursor& curs
   return converted == 0;
 }
 
+bool ScreenCapturerDxgi::SupportsFrameRate(int fps) const {
+  if (fps < 1 || fps > 144) return false;
+  std::lock_guard lock(switch_mutex_);
+  const int index = monitor_index_.load(std::memory_order_relaxed);
+  if (index < 0 || index >= static_cast<int>(outputs_.size())) return false;
+  DXGI_OUTPUT_DESC output{};
+  if (FAILED(outputs_[index]->GetDesc(&output)) || !output.AttachedToDesktop)
+    return false;
+  DEVMODEW mode{};
+  mode.dmSize = sizeof(mode);
+  if (!EnumDisplaySettingsW(output.DeviceName, ENUM_CURRENT_SETTINGS, &mode) ||
+      mode.dmDisplayFrequency == 0)
+    return false;
+  return static_cast<int>(mode.dmDisplayFrequency) >= fps;
+}
+
 void ScreenCapturerDxgi::CaptureLoop() {
   ScopedWindowsPhysicalCoordinates physical_coordinates;
   CursorFrameCompositor cursor_compositor;
-  const int timeout_ms = (std::max)(1, 1000 / (std::max)(1, fps_));
   bool cached_frame_valid = false;
   bool cached_cursor_embedded = false;
   FrameCursor cached_cursor;
@@ -543,7 +558,9 @@ void ScreenCapturerDxgi::CaptureLoop() {
       const bool redraw = !cursor.SameImageAs(cached_cursor) ||
                           (cursor.draw && pointer_shape_changed);
       const auto delivery_time = std::chrono::steady_clock::now();
-      if (!redraw && delivery_time - last_delivery < kStaticRefreshInterval)
+      const auto refresh_interval = std::chrono::milliseconds((std::max)(1, 1000 /
+          (std::max)(1, fps_.load(std::memory_order_relaxed))));
+      if (!redraw && delivery_time - last_delivery < refresh_interval)
         return;
       if (cached_gpu && redraw && cursor.draw) {
         // Cursor composition must start from the clean BGRA desktop, even on
@@ -567,6 +584,8 @@ void ScreenCapturerDxgi::CaptureLoop() {
     };
     DXGI_OUTDUPL_FRAME_INFO frame_info{};
     Microsoft::WRL::ComPtr<IDXGIResource> desktop_resource;
+    const int timeout_ms = (std::max)(1, 1000 /
+        (std::max)(1, fps_.load(std::memory_order_relaxed)));
     HRESULT hr = duplication_->AcquireNextFrame(
         timeout_ms, &frame_info, desktop_resource.GetAddressOf());
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) {

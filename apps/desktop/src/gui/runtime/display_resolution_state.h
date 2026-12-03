@@ -19,6 +19,7 @@ struct DisplayResolutionState {
   bool pending = false;
   bool failed = false;
   uint64_t request_tick = 0;
+  bool remember_request = true;
 
   bool Begin(const DisplayResolutionChange &selection, uint64_t now) {
     if (pending)

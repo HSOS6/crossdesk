@@ -1,27 +1,33 @@
-import { UiRadius } from "ui_radius.slint";
-import { IconButton, FontAwesomeIcons } from "common.slint";
+// Device tile quick actions.
+//
+// A tile cannot carry four buttons at rest, so the secondary actions live on a
+// small floating strip that appears over the tile: four 28px icon actions with
+// tooltips, on the one shadowed layer the design system allows.
+import { Floating, IconBtn } from "primitives.slint";
+import { Theme } from "ui_theme.slint";
 import { GalleryStrings } from "device_strings.slint";
 
+// Colours for a device card in the gallery. Every value is a Theme token so
+// the offline state follows the light/dark scheme like everything else.
 export global DeviceCardStyle {
-    out property <length> toolbar-width: 104px;
-    out property <color> offline-preview: #626870;
-    out property <color> offline-background: #e4e6e9;
-    out property <color> offline-border: #c9cdd2;
-    out property <color> offline-text: #68707a;
-    out property <color> offline-placeholder: #eceef1;
+    out property <length> toolbar-width: 112px;
+    out property <color> offline-preview: Theme.surface-sunken;
+    out property <color> offline-background: Theme.surface;
+    out property <color> offline-border: Theme.border;
+    out property <color> offline-text: Theme.ink-subtle;
+    out property <color> offline-placeholder: Theme.ink-subtle;
 }
 
-component CardAction inherits IconButton {
-    width: 26px; height: 23px;
-    border-radius: UiRadius.control;
-    icon-size: 12px; icon-color: white;
-    hover-background: #ffffff2e;
-    pressed-background: #598cf273;
-    tooltip-above: true;
+// One square icon action inside the strip.
+component CardAction inherits IconBtn {
+    width: Theme.control-height;
+    height: Theme.control-height;
+    glyph-size: Theme.icon-sm;
+    tone: Theme.ink-muted;
 }
 
 // Shared by recent connections and DeskHub; callers supply only behavior.
-export component DeviceCardActions inherits Rectangle {
+export component DeviceCardActions inherits Floating {
     in property <string> remove-label;
     in property <bool> connected: false;
     callback edit-alias();
@@ -29,28 +35,33 @@ export component DeviceCardActions inherits Rectangle {
     callback remove-device();
     callback connect-device();
     callback disconnect-device();
-    width: DeviceCardStyle.toolbar-width; height: 23px;
-    background: #4a4e55dc; border-radius: UiRadius.control;
+
+    level: 2;
+    width: DeviceCardStyle.toolbar-width;
+    height: Theme.control-height;
+    border-radius: Theme.radius-sm;
+
     HorizontalLayout {
+        padding: 0px;
         spacing: 0px;
         CardAction {
-            icon: FontAwesomeIcons.pen;
+            glyph: "\u{f304}";
             tooltip: GalleryStrings.texts[35];
             clicked => { root.edit-alias(); }
         }
         CardAction {
-            icon: FontAwesomeIcons.tags;
+            glyph: "\u{f02c}";
             tooltip: GalleryStrings.texts[30];
             clicked => { root.edit-groups(); }
         }
         CardAction {
-            icon: FontAwesomeIcons.trash-can;
+            glyph: "\u{f2ed}";
             tooltip: root.remove-label;
+            tone: Theme.danger;
             clicked => { root.remove-device(); }
         }
         CardAction {
-            icon: root.connected ? FontAwesomeIcons.xmark : FontAwesomeIcons.arrow-right-long;
-            icon-size: 13px;
+            glyph: root.connected ? "\u{f00d}" : "\u{f178}";
             tooltip: root.connected ? GalleryStrings.texts[36] : GalleryStrings.texts[37];
             clicked => {
                 if root.connected { root.disconnect-device(); }

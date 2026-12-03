@@ -146,6 +146,18 @@ function setup_targets()
         add_includedirs("apps/desktop/src", {public = true})
         add_includedirs("apps/desktop/src/path_manager", {public = true})
 
+    if is_os("windows") then
+        target("stable_device_identity_test")
+            set_kind("binary")
+            set_default(false)
+            add_files("apps/desktop/tests/stable_device_identity_test.cpp",
+                "apps/desktop/src/gui/runtime/stable_device_identity.cpp")
+            add_includedirs("apps/desktop/src", "apps/desktop/src/gui")
+            add_deps("private_file")
+            add_packages("openssl3", "nlohmann_json")
+            add_syslinks("Crypt32", "Shell32", "Ole32", "Advapi32")
+    end
+
     target("path_manager_portable_test")
         set_kind("binary")
         set_default(false)
@@ -320,6 +332,30 @@ function setup_targets()
         add_deps("crossdesk_ui")
         add_includedirs("apps/desktop/src/gui", "apps/desktop/src/gui/assets/localization")
         add_files("apps/desktop/tests/slint_popup_render_test.cpp")
+        add_rules("crossdesk.slint_runtime")
+
+    target("slint_port_forward_test")
+        set_kind("binary")
+        set_languages("c++20")
+        set_default(false)
+        if is_os("windows") then
+            add_cxxflags("/bigobj")
+        end
+        add_packages("slint")
+        add_deps("crossdesk_ui")
+        add_files("apps/desktop/tests/slint_port_forward_test.cpp")
+        add_rules("crossdesk.slint_runtime")
+
+    target("slint_terminal_sessions_test")
+        set_kind("binary")
+        set_languages("c++20")
+        set_default(false)
+        if is_os("windows") then
+            add_cxxflags("/bigobj")
+        end
+        add_packages("slint")
+        add_deps("crossdesk_ui")
+        add_files("apps/desktop/tests/slint_terminal_sessions_test.cpp")
         add_rules("crossdesk.slint_runtime")
 
     target("version_checker_test")
@@ -645,6 +681,18 @@ function setup_targets()
             add_frameworks("Security", "CoreFoundation")
         end
 
+    -- Desktop account panel: login / device book requests plus the persisted
+    -- session token. Requests run on worker threads owned by this client.
+    target("account_client")
+        set_kind("object")
+        add_packages("cpp-httplib", "openssl3", "nlohmann_json")
+        add_deps("rd_log")
+        add_files("apps/desktop/src/network/account/*.cpp")
+        add_includedirs("apps/desktop/src")
+        -- Reuse the root CA that minirtc bakes in for the self-hosted server
+        -- instead of duplicating the PEM.
+        add_includedirs("deps/submodules/minirtc/src/ws")
+
     target("tools")
         set_kind("object")
         add_deps("rd_log", "desktop_common", "crossdesk_wire")
@@ -696,7 +744,8 @@ function setup_targets()
             "single_instance",
             "path_manager", "screen_capturer", "speaker_capturer",
             "device_controller", "thumbnail", "version_checker", "tools",
-            "crossdesk_wire", "crossdesk_file_browser", "privacy", "crossdesk_ui")
+            "crossdesk_wire", "crossdesk_file_browser", "privacy", "crossdesk_ui",
+            "account_client")
         add_files("apps/desktop/src/gui/render.cpp", "apps/desktop/src/gui/application/gui_application.cpp",
             "apps/desktop/src/gui/rendering/*.cpp",
             "apps/desktop/src/gui/runtime/*.cpp",
@@ -721,7 +770,7 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/service/local_host_channel.cpp")
             add_syslinks("Wtsapi32")
             add_links("opengl32")
-            add_syslinks("Comctl32", "Iphlpapi", "Ws2_32", "Advapi32", {public = true})
+            add_syslinks("Comctl32", "Iphlpapi", "Ws2_32", "Advapi32", "Crypt32", {public = true})
             add_files("apps/desktop/src/platform/windows/gui/tray/win_tray.cpp",
                 "apps/desktop/src/platform/windows/gui/slint_backend.cpp",
                 "apps/desktop/src/platform/windows/gui/window_icons.cpp",
@@ -795,6 +844,13 @@ function setup_targets()
             add_includedirs("apps/desktop/src/platform/windows/service",
                 "apps/desktop/src/platform/windows/screen_capturer")
 
+        -- Console bridge launched by Windows Terminal; intentionally no GUI runtime dependency.
+        target("crossdesk_terminal_bridge")
+            set_kind("binary")
+            set_languages("c++20")
+            add_links("Advapi32")
+            add_files("apps/desktop/src/platform/windows/terminal/bridge_main.cpp")
+
         target("crossdesk_session_helper")
             set_kind("binary")
               add_deps("crossdesk_privacy_cursor_helper", {inherit = false})
@@ -834,7 +890,7 @@ function setup_targets()
             add_includedirs("apps/desktop/src/platform/windows/service",
                 "apps/desktop/src/platform/windows/screen_capturer")
             add_links("Advapi32", "Wtsapi32", "Ole32", "Userenv")
-            add_deps("wgc_plugin", "crossdesk_service", "crossdesk_session_helper")
+            add_deps("wgc_plugin", "crossdesk_service", "crossdesk_session_helper", "crossdesk_terminal_bridge")
             add_files(crossdesk_windows_resource, {defines = windows_resource_defines})
         elseif is_os("linux") then
             add_files("apps/desktop/src/platform/linux/headless/headless_session.cpp")

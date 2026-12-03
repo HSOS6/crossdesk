@@ -47,6 +47,9 @@ void PeerEventHandler::OnReceiveVideoBuffer(
   std::string remote_id = handler->ConnectionKey(user_id, user_id_size);
   auto props = runtime->FindRemoteSession(remote_id);
   if (!props) return;
+  // Tool-only transport never needs desktop frame materialization, including
+  // the brief interval before a capable host applies its fps=0 subscription.
+  if (props->connection_intent_ == ConnectionIntent::Tool) return;
 
   if (props->connection_established_) {
     const auto timing_now = VideoLatencyFrame::Clock::now();

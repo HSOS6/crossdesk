@@ -47,10 +47,12 @@ rule("slint")
         local outputs = target:data("slint.outputs")[sourcefile]
         local depfile = outputs.header .. ".d"
         -- Slint writes the -o path literally into each generated #include.
-        -- The custom UI uses fixed light backgrounds. Keep default text and
-        -- standard widgets light as well, regardless of the system theme.
+        -- The custom UI follows the operating system colour scheme through
+        -- Theme (ui_theme.slint -> Palette.color-scheme). The widget style must
+        -- follow it too, so standard widgets (ScrollView, Slider, LineEdit) and
+        -- default text colours match the hand-built surfaces in dark mode.
         local argv = {sourcefile, "-f", "cpp", "-o", path.absolute(outputs.header),
-            "--depfile", depfile, "--style", "fluent-light",
+            "--depfile", depfile, "--style", "fluent",
             "--embed-resources=embed-files", "--cpp-namespace", "crossdesk::ui"}
         local missing_output = not os.isfile(outputs.header)
         for _, cppfile in ipairs(outputs.sources) do

@@ -19,16 +19,38 @@ import java.util.function.IntConsumer;
 final class SegmentedControl extends LinearLayout {
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF highlight=new RectF(), destination=new RectF();
-    private final float radius;
+    private float radius;
+    private boolean remoteTrack;
     private final IntConsumer changed;
     private int selected;
     private ValueAnimator animator;
+    private float dragStartX;
+    private boolean draggingSelection;
+
+    @Override public boolean onInterceptTouchEvent(android.view.MotionEvent event){
+        if(!remoteTrack)return super.onInterceptTouchEvent(event);
+        if(event.getActionMasked()==android.view.MotionEvent.ACTION_DOWN){dragStartX=event.getX();draggingSelection=false;}
+        if(event.getActionMasked()==android.view.MotionEvent.ACTION_MOVE&&Math.abs(event.getX()-dragStartX)>android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop()){
+            draggingSelection=true;getParent().requestDisallowInterceptTouchEvent(true);return true;
+        }
+        return false;
+    }
+    @Override public boolean onTouchEvent(android.view.MotionEvent event){
+        if(!remoteTrack||!draggingSelection)return super.onTouchEvent(event);
+        int action=event.getActionMasked();
+        if(action==android.view.MotionEvent.ACTION_MOVE||action==android.view.MotionEvent.ACTION_UP){
+            int index=Math.max(0,Math.min(getChildCount()-1,(int)((event.getX()-getPaddingLeft())*getChildCount()/Math.max(1,getWidth()-getPaddingLeft()-getPaddingRight()))));
+            if(getChildAt(index).isEnabled())select(index);
+        }
+        if(action==android.view.MotionEvent.ACTION_UP||action==android.view.MotionEvent.ACTION_CANCEL){draggingSelection=false;getParent().requestDisallowInterceptTouchEvent(false);}
+        return true;
+    }
 
     SegmentedControl(MobileUi ui,String[] titles,int selection,boolean enabled,IntConsumer changed){
         super(ui.context);this.changed=changed;selected=Math.max(0,Math.min(titles.length-1,selection));
         int inset=ui.dp(MobileUi.SEGMENT_INSET),height=ui.dp(MobileUi.SEGMENT_HEIGHT)-inset*2;
         radius=height/2f;
-        setGravity(Gravity.CENTER_VERTICAL);setPadding(inset,inset,inset,inset);setBackground(ui.background(0xFFE9E9EF,MobileUi.SEGMENT_HEIGHT/2));paint.setColor(Color.WHITE);
+        setGravity(Gravity.CENTER_VERTICAL);setPadding(inset,inset,inset,inset);setBackground(ui.background(MobileUi.SUNKEN,MobileUi.SEGMENT_HEIGHT/2));paint.setColor(MobileUi.CARD);
         for(int i=0;i<titles.length;i++){
             final int index=i;TextView choice=ui.action(titles[i],MobileUi.INK,()->select(index));
             choice.setTextSize(13);choice.setSingleLine();choice.setAutoSizeTextTypeUniformWithConfiguration(9,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);choice.setMinHeight(height);choice.setSelected(i==selected);choice.setEnabled(enabled);choice.setAlpha(enabled?1:.45f);
@@ -36,12 +58,19 @@ final class SegmentedControl extends LinearLayout {
         }
     }
 
+    void remoteTrack(MobileUi ui){
+        remoteTrack=true;radius=ui.dp(5);paint.setColor(0xFF3B78FF);
+        setPadding(ui.dp(4),ui.dp(4),ui.dp(4),ui.dp(4));setBackground(ui.outlined(0xFF36383F,0xFF55565E,7));
+        for(int i=0;i<getChildCount();i++){TextView label=(TextView)getChildAt(i);label.setBackground(null);label.setTextColor(0xFFF7F7FA);label.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.NORMAL);}
+        invalidate();
+    }
     private RectF selectedBounds(){View choice=getChildAt(selected);return new RectF(choice.getLeft(),choice.getTop(),choice.getRight(),choice.getBottom());}
     private void select(int index){
         if(index==selected)return;
         setSelection(index);changed.accept(index);
     }
     void setSelection(int index){
+        index=Math.max(0,Math.min(getChildCount()-1,index));
         if(index==selected)return;
         selected=index;for(int i=0;i<getChildCount();i++)getChildAt(i).setSelected(i==selected);
         cancelAnimation();destination.set(selectedBounds());
@@ -68,6 +97,17 @@ final class SegmentedControl extends LinearLayout {
         // Text below the picker can reflow without interrupting an unchanged highlight path.
         if(!destination.equals(bounds)){cancelAnimation();destination.set(bounds);highlight.set(bounds);}
     }
-    @Override protected void dispatchDraw(Canvas canvas){canvas.drawRoundRect(highlight,radius,radius,paint);super.dispatchDraw(canvas);}
+    @Override protected void dispatchDraw(Canvas canvas){
+        if(remoteTrack){
+            paint.setColor(0x405D6068);paint.setStrokeWidth(getResources().getDisplayMetrics().density*.5f);
+            for(int i=1;i<getChildCount();i++){float x=getChildAt(i).getLeft();canvas.drawLine(x,getHeight()*.36f,x,getHeight()*.64f,paint);}
+            paint.setColor(0xFF3B78FF);
+        }
+        canvas.drawRoundRect(highlight,radius,radius,paint);super.dispatchDraw(canvas);
+        if(remoteTrack&&!highlight.isEmpty()){
+            paint.setColor(Color.WHITE);float d=getResources().getDisplayMetrics().density;
+            canvas.drawRoundRect(highlight.centerX()-3*d,highlight.bottom-6*d,highlight.centerX()+3*d,highlight.bottom-4*d,d,d,paint);paint.setColor(0xFF3B78FF);
+        }
+    }
     @Override protected void onDetachedFromWindow(){cancelAnimation();highlight.set(destination);super.onDetachedFromWindow();}
 }

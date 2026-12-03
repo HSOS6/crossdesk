@@ -3,6 +3,10 @@
 
 #include <cstdint>
 #include <mutex>
+#include <memory>
+#ifdef _WIN32
+#include "runtime/stable_device_identity.h"
+#endif
 #include <string>
 #include <unordered_map>
 
@@ -21,8 +25,14 @@ public:
 
   int Save();
   int Load();
+  bool PrepareIdentityForConnection();
+  bool IdentityFailed() const { return identity_failed_; }
   std::string ActiveIdentity() const;
   bool ApplyHostIdentity(const std::string& identity, bool self_hosted);
+  // Clears the cached self-hosted device id after the server rejects the local
+  // signing key bound to it. The next connection registers a fresh id with the
+  // current key instead of retrying an unusable credential forever.
+  bool ResetSelfHostedIdentity();
 
   int LoadRecentConnectionAliases();
   int SaveRecentConnectionAliases() const;
@@ -67,6 +77,12 @@ private:
   bool ReadV2Locked();
   void ActivateIdentity(const char *identity, bool self_hosted);
 
+#ifdef _WIN32
+  bool UsesStableIdentity() const;
+  bool ReconcileStableIdentityLocked();
+  std::unique_ptr<StableDeviceIdentity> stable_identity_;
+#endif
+  bool identity_failed_ = false;
   GuiRuntime &owner_;
   CacheV1 cache_v1_{};
   CacheV2 cache_v2_{};

@@ -8,6 +8,8 @@
 #define _PREVIEW_SUBSCRIPTION_H_
 
 #include <cstdint>
+#include <cstring>
+#include <video_frame_rates.h>
 #include <nlohmann/json.hpp>
 #include <optional>
 
@@ -85,7 +87,8 @@ struct PreviewSubscription {
         return {};
       for (const char *key : {"fps", "quality", "frame_rate", "preference"}) {
         const auto value = json.at(key).get<int64_t>();
-        if (value < 0 || value > 60)
+        const int64_t maximum = std::strcmp(key, "frame_rate") == 0 ? kVideoFrameRates.back() : 60;
+        if (value < 0 || value > maximum)
           return {};
       }
       PreviewSubscription result{static_cast<uint32_t>(id), json.at("fps"),
@@ -94,7 +97,7 @@ struct PreviewSubscription {
       if ((result.fps != 0 && result.fps != 1 && result.fps != 8 &&
            result.fps != 15 && result.fps != 60) ||
           result.quality < 0 || result.quality > 2 ||
-          (result.frame_rate != 30 && result.frame_rate != 60) ||
+          !IsVideoFrameRate(result.frame_rate) ||
           result.preference < 0 || result.preference > 2)
         return {};
       if (json.contains("audio")) {

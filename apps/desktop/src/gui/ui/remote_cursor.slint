@@ -1,3 +1,10 @@
+// Remote pointer contract and the one cursor glyph drawn over the video.
+//
+// RemoteCursor is the shared mapping between pointer positions on the wire and
+// the local window: the stream window and the desk gallery both feed it, and
+// both ask it for the system cursor shape. Its public surface is unchanged.
+import { Theme } from "ui_theme.slint";
+
 export global RemoteCursor {
     in-out property <length> adjusted-x: -1px;
     in-out property <length> adjusted-y: 0px;
@@ -42,29 +49,52 @@ export global RemoteCursor {
     }
 }
 
-// The native pointer follows local motion. Draw the remote hotspot over the
-// video when pointer gain makes the two positions differ.
+// The native pointer follows local motion; the remote hotspot is drawn here when
+// pointer gain makes the two positions differ.
+//
+// The glyph sits on arbitrary video content, never on a UI ground, so it is a
+// strict inverse pair: the body is ink-inverse and the contour is ink. The pair
+// flips with the scheme and stays legible on light and dark footage alike.
 export component AdjustedPointer inherits Rectangle {
-    in property <int> shape;
-    x: RemoteCursor.adjusted-x; y: RemoteCursor.adjusted-y;
-    width: 16px; height: 21px;
+    in property <int> shape: 0;
+    out property <color> body: Theme.ink-inverse;
+    out property <color> contour: Theme.ink;
+
+    x: RemoteCursor.adjusted-x;
+    y: RemoteCursor.adjusted-y;
+    width: 16px;
+    height: 21px;
     visible: RemoteCursor.adjusted && (RemoteCursor.outside-video || root.shape != 1);
     accessible-role: none;
+
+    // Arrow body: filled with the inverse ink so it separates from any frame.
     Path {
-        width: 16px; height: 21px; viewbox-width: 16; viewbox-height: 21;
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 16;
+        viewbox-height: 21;
         commands: "M1 1 L1 17 L5.5 13 L8.8 20 L12 18.5 L8.7 11.8 L15 11.5 Z";
-        fill: #202020; stroke: white; stroke-width: 1px;
+        fill: root.body;
+        stroke: root.contour;
+        stroke-width: 1px;
     }
+    // Shape cue: one glyph that names the remote cursor, drawn in the contour
+    // ink with a hairline in the body colour so it reads on either ground.
     if root.shape > 1 && !RemoteCursor.outside-video: Text {
-        x: 9px; y: 9px; font-size: 13px; font-weight: 700;
-        color: white; stroke: black; stroke-width: 1px;
-        text: root.shape == 2 ? "?" : root.shape == 3 ? "☞"
-            : root.shape == 4 || root.shape == 5 ? "◷" : root.shape == 6 ? "⊕"
-            : root.shape == 7 ? "Ⅰ" : root.shape == 8 ? "↗" : root.shape == 9 ? "+"
-            : root.shape == 10 ? "✥" : root.shape == 11 || root.shape == 12 ? "⊘"
-            : root.shape == 13 || root.shape == 14 ? "☞"
-            : root.shape == 15 || root.shape == 18 || root.shape == 20 || root.shape == 25 ? "↔"
-            : root.shape == 16 || root.shape == 17 || root.shape == 19 || root.shape == 26 ? "↕"
-            : root.shape == 21 || root.shape == 24 || root.shape == 27 ? "⤢" : "⤡";
+        x: 9px;
+        y: 9px;
+        font-size: Theme.text-body;
+        font-weight: 700;
+        color: root.contour;
+        stroke: root.body;
+        stroke-width: 1px;
+        text: root.shape == 2 ? "?" : root.shape == 3 ? "\u{261e}"
+            : root.shape == 4 || root.shape == 5 ? "\u{25f7}" : root.shape == 6 ? "\u{2295}"
+            : root.shape == 7 ? "\u{2160}" : root.shape == 8 ? "\u{2197}" : root.shape == 9 ? "+"
+            : root.shape == 10 ? "\u{2725}" : root.shape == 11 || root.shape == 12 ? "\u{2298}"
+            : root.shape == 13 || root.shape == 14 ? "\u{261e}"
+            : root.shape == 15 || root.shape == 18 || root.shape == 20 || root.shape == 25 ? "\u{2194}"
+            : root.shape == 16 || root.shape == 17 || root.shape == 19 || root.shape == 26 ? "\u{2195}"
+            : root.shape == 21 || root.shape == 24 || root.shape == 27 ? "\u{2922}" : "\u{2921}";
     }
 }

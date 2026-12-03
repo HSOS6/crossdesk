@@ -1,7 +1,11 @@
-import { FlatSurface, UiSurface } from "ui_surface.slint";
-import { UiRadius } from "ui_radius.slint";
+// The "this device is being controlled" panel: a floating surface anchored to
+// the toolbar. One status block at the top (dot + state word + one caption),
+// 28px controller rows separated by hairlines, one accent action (send a file)
+// and quiet destructive links for disconnecting.
 import { ScrollView } from "std-widgets.slint";
-import { ButtonStyle } from "common.slint";
+import { FloatingSurface, Hairline, StatusDot } from "ui_surface.slint";
+import { Theme } from "ui_theme.slint";
+import { PrimaryButton, SecondaryButton } from "common.slint";
 
 export struct ControllerEntry {
     remote-id: string,
@@ -21,7 +25,9 @@ export global ServerStrings {
     in property <string> cancel: "取消";
 }
 
-component SessionButton inherits FlatSurface {
+// A quiet destructive link with the same hit area as the shared text button.
+// Keyboard focus is a 2px ring that never animates.
+component SessionButton inherits Rectangle {
     in property <string> text;
     in property <string> alternate-text;
     in property <bool> show-alternate;
@@ -30,29 +36,50 @@ component SessionButton inherits FlatSurface {
     private property <bool> keyboard-focus: false;
     private property <bool> pointer-feedback: true;
     callback clicked;
-    width: max(label.preferred-width, other-label.preferred-width) + 20px;
-    height: 28px;
-    border-radius: UiRadius.control;
-    outline-enabled: !root.danger;
-    outline-color: root.pointer-feedback && touch.pressed ? ButtonStyle.pressed-border
-        : root.pointer-feedback && touch.has-hover ? ButtonStyle.hover-border : ButtonStyle.border;
-    background: root.danger ? (root.pointer-feedback && touch.pressed ? #b42318 : root.pointer-feedback && touch.has-hover ? #f04438 : #d92d20)
-                           : (root.pointer-feedback && touch.pressed ? ButtonStyle.pressed
-                              : root.pointer-feedback && touch.has-hover ? ButtonStyle.hover : ButtonStyle.surface);
-    animate background, outline-color { duration: 120ms; }
+    width: max(label.preferred-width, other-label.preferred-width) + 4px;
+    height: Theme.control-height-sm;
+    background: transparent;
     opacity: root.enabled ? 1 : 0.5;
     accessible-role: button;
     accessible-label: label.text;
+    accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.pointer-feedback = false; root.clicked(); } }
     other-label := Text {
-        visible: false; accessible-role: none;
+        visible: false;
+        accessible-role: none;
         text: root.show-alternate ? root.text : root.alternate-text;
         font-size: label.font-size;
     }
     label := Text {
+        width: parent.width;
+        height: parent.height;
         text: root.show-alternate ? root.alternate-text : root.text;
-        color: root.danger ? white : #24272d;
-        font-size: 12px; horizontal-alignment: center; vertical-alignment: center;
+        color: !root.enabled ? Theme.ink-subtle
+            : root.danger ? Theme.danger
+            : touch.has-hover ? Theme.ink : Theme.ink-muted;
+        font-family: Theme.font;
+        font-size: Theme.text-caption;
+        font-weight: Theme.text-label-weight;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        animate color { duration: Theme.motion-hover; easing: ease; }
+    }
+    underline := Rectangle {
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: root.danger ? Theme.danger : Theme.ink;
+        opacity: root.enabled && touch.has-hover ? 1 : 0;
+        animate opacity { duration: Theme.motion-hover; easing: ease; }
+    }
+    if root.enabled && keyboard.has-focus && root.keyboard-focus: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+        border-radius: Theme.radius-xs;
     }
     forward-focus: keyboard;
     keyboard := FocusScope {
@@ -85,16 +112,12 @@ component SessionButton inherits FlatSurface {
         // Restore hover feedback only after a fresh pointer move or press.
         clicked => { root.pointer-feedback = false; root.keyboard-focus = false; keyboard.focus(); root.clicked(); }
     }
-    if root.enabled && keyboard.has-focus && root.keyboard-focus: FlatSurface {
-        x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
-        border-radius: UiRadius.control - 2px; outline-color: root.danger ? white : UiSurface.focus;
-    }
 }
 
-export component ServerPanel inherits Rectangle {
-    preferred-width: 225px;
+export component ServerPanel inherits FloatingSurface {
+    preferred-width: 232px;
     preferred-height: root.content-height;
-    border-radius: UiRadius.surface;
+    level: 2;
     in property <[ControllerEntry]> controllers;
     in-out property <int> selected-controller: 0;
     in property <bool> sending-file: false;
@@ -104,11 +127,23 @@ export component ServerPanel inherits Rectangle {
     in property <string> current-file-name;
     in property <string> file-size-text;
     in-out property <bool> confirming-disconnect: false;
-    private property <length> footer-height: send-file.width + disconnect-all.width + 6px > 205px ? 62px : 28px;
-    private property <length> confirmation-space: root.controllers.length > 1 ? 6px + confirmation.preferred-height : 0px;
+
+    private property <length> pad: Theme.space-3;
+    private property <length> status-height: 20px + 18px;
+    private property <int> visible-rows: min(root.controllers.length, 6);
+    private property <length> list-height: max(Theme.control-height,
+        root.visible-rows * Theme.control-height + max(0px, (root.visible-rows - 1) * 1px));
+    private property <length> footer-height: Theme.control-height;
+    private property <length> transfer-space: root.file-transfer-visible ? 52px + Theme.space-2 : 0px;
     private property <string> hovered-name;
     private property <length> tooltip-y;
-    out property <length> content-height: 10px + 24px + (root.controllers.length > 1 ? min(root.controllers.length, 6) * 34px : 28px) + 8px + root.footer-height + 10px + root.confirmation-space + (root.file-transfer-visible ? 58px : 0px);
+    out property <length> content-height:
+        root.pad + root.status-height + Theme.space-3
+        + root.list-height + Theme.space-3
+        + 1px + Theme.space-3 + root.footer-height
+        + root.confirmation-space + root.transfer-space + root.pad;
+    private property <length> confirmation-space: root.confirming-disconnect
+        ? confirmation.preferred-height + Theme.space-2 : 0px;
     callback controller-selected(int);
     callback select-file;
     callback disconnect-controller(string);
@@ -116,129 +151,271 @@ export component ServerPanel inherits Rectangle {
     callback dismiss-panel;
     forward-focus: keyboard;
     keyboard := FocusScope {
+        width: root.width;
+        height: root.height;
         key-pressed(event) => {
             if event.text == Key.Escape { root.dismiss-panel(); return accept; }
             return reject;
         }
-        FlatSurface {
-            width: root.width; height: root.height;
-            background: white; outline-color: UiSurface.edge;
-            border-radius: root.border-radius;
-            TouchArea { }
-            Text {
-                x: 10px; y: 10px; width: parent.width - 20px; height: 24px;
-                text: ServerStrings.heading + (root.controllers.length > 1 ? " · " + root.controllers.length : "");
-                color: #24272d; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide;
-            }
-            list := ScrollView {
-                x: 10px; y: 34px; width: parent.width - 20px;
-                height: max(0px, root.height - 34px - root.footer-height - 18px - root.confirmation-space - (root.file-transfer-visible ? 58px : 0px));
-                viewport-width: self.visible-width;
-                viewport-height: root.controllers.length * (root.controllers.length > 1 ? 34px : 28px);
-                for controller[index] in root.controllers: row := Rectangle {
-                    x: 0px; y: index * (root.controllers.length > 1 ? 34px : 28px);
-                    width: list.visible-width; height: root.controllers.length > 1 ? 32px : 28px;
-                    select := Rectangle {
-                        x: 0px; y: 0px;
-                        width: parent.width - (root.controllers.length > 1 ? disconnect.width + 4px : status.preferred-width + 8px);
-                        height: parent.height; border-radius: UiRadius.control;
-                        background: root.controllers.length > 1 && index == root.selected-controller ? #eef5fd : select-touch.has-hover ? #f3f4f6 : transparent;
-                        if root.controllers.length > 1: FlatSurface {
-                            x: 4px; y: (parent.height - 13px) / 2; width: 13px; height: 13px;
-                            border-radius: 7px; outline-color: index == root.selected-controller ? UiSurface.focus : UiSurface.edge;
-                            if index == root.selected-controller: Rectangle { x: 3px; y: 3px; width: 7px; height: 7px; border-radius: 4px; background: #2463c7; }
-                        }
-                        name := Text {
-                            x: root.controllers.length > 1 ? 23px : 0px; width: parent.width - self.x - 4px;
-                            height: parent.height; text: controller.display-name; color: #24272d;
-                            font-size: 13px; vertical-alignment: center; overflow: elide;
-                        }
-                        forward-focus: selection-keyboard;
-                        selection-keyboard := FocusScope {
-                            key-pressed(event) => {
-                                if event.text == Key.Return || event.text == " " {
-                                    root.selected-controller = index; root.controller-selected(index); return accept;
-                                }
-                                if event.text == Key.UpArrow || event.text == Key.DownArrow {
-                                    root.selected-controller = max(0, min(root.controllers.length - 1, root.selected-controller + (event.text == Key.UpArrow ? -1 : 1)));
-                                    root.controller-selected(root.selected-controller); return accept;
-                                }
-                                return reject;
-                            }
-                        }
-                        select-touch := TouchArea {
-                            clicked => { selection-keyboard.focus(); root.selected-controller = index; root.controller-selected(index); }
-                            changed has-hover => {
-                                root.hovered-name = self.has-hover && name.preferred-width > name.width ? controller.display-name : "";
-                                root.tooltip-y = max(0px, min(root.height - 52px, list.y + row.y + list.viewport-y + row.height));
-                            }
-                        }
-                        accessible-role: radio-button;
-                        accessible-label: controller.display-name;
-                        accessible-checked: index == root.selected-controller;
-                        accessible-action-default => { root.selected-controller = index; root.controller-selected(index); }
+        TouchArea { width: root.width; height: root.height; }
 
-                    }
-                    status := Text {
-                        visible: root.controllers.length == 1;
-                        x: parent.width - self.preferred-width; height: parent.height;
-                        text: ServerStrings.connected; color: #16a34a; font-size: 12px; vertical-alignment: center;
-                    }
-                    disconnect := SessionButton {
-                        visible: root.controllers.length > 1;
-                        x: parent.width - self.width; y: 2px;
-                        text: ServerStrings.disconnect; danger: true;
-                        clicked => { root.confirming-disconnect = false; root.disconnect-controller(controller.remote-id); }
-                    }
-                }
-            }
-            footer := Rectangle {
-                x: 10px; y: list.y + list.height + 8px; width: parent.width - 20px; height: root.footer-height;
-                send-file := SessionButton {
-                    x: root.footer-height > 28px ? parent.width - self.width : disconnect-all.x - self.width - 6px;
+        // ---- status block ------------------------------------------------
+        StatusDot {
+            x: root.pad;
+            y: root.pad + 7px;
+            dot-color: root.controllers.length > 0 ? Theme.success : Theme.ink-subtle;
+        }
+        state-text := Text {
+            x: root.pad + 14px;
+            y: root.pad;
+            width: parent.width - self.x - root.pad;
+            height: 20px;
+            text: root.controllers.length > 1
+                ? ServerStrings.heading + " · " + root.controllers.length
+                : ServerStrings.heading;
+            color: Theme.ink;
+            font-family: Theme.font;
+            font-size: Theme.text-label;
+            font-weight: Theme.text-label-weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: root.pad;
+            y: root.pad + 20px;
+            width: parent.width - 2 * root.pad;
+            height: 16px;
+            text: root.controllers.length == 1
+                ? ServerStrings.connected + " · " + root.controllers[0].display-name
+                : root.controllers.length > 1 ? ServerStrings.connected : "";
+            color: Theme.ink-muted;
+            font-family: Theme.font;
+            font-size: Theme.text-caption;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // ---- controller rows --------------------------------------------
+        list := ScrollView {
+            x: root.pad;
+            y: root.pad + root.status-height + Theme.space-3;
+            width: parent.width - 2 * root.pad;
+            height: root.list-height;
+            viewport-width: self.visible-width;
+            viewport-height: root.controllers.length * (Theme.control-height + 1px);
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: as-needed;
+            for controller[index] in root.controllers: row := Rectangle {
+                x: 0px;
+                y: index * (Theme.control-height + 1px);
+                width: list.visible-width;
+                height: Theme.control-height + (index < root.controllers.length - 1 ? 1px : 0px);
+                select := Rectangle {
+                    x: 0px;
                     y: 0px;
-                    text: ServerStrings.send-file;
-                    alternate-text: root.controllers.length > 1 ? ServerStrings.cancel : "";
-                    show-alternate: root.confirming-disconnect;
-                    // Additional files join the queue while the current transfer continues.
-                    clicked => { if root.confirming-disconnect { root.confirming-disconnect = false; } else { root.select-file(); } }
-                }
-                disconnect-all := SessionButton {
-                    x: parent.width - self.width; y: root.footer-height - 28px;
-                    text: root.controllers.length > 1 ? ServerStrings.disconnect-all : ServerStrings.disconnect-one;
-                    danger: true;
-                    clicked => {
-                        if root.controllers.length == 1 { root.disconnect-controller(root.controllers[0].remote-id); }
-                        else if root.confirming-disconnect { root.confirming-disconnect = false; root.disconnect-all(); }
-                        else { root.confirming-disconnect = true; }
+                    width: parent.width - (root.controllers.length > 1
+                        ? disconnect.width + Theme.space-2 : status.preferred-width + Theme.space-2);
+                    height: Theme.control-height;
+                    border-radius: Theme.radius-xs;
+                    background: root.controllers.length > 1 && index == root.selected-controller
+                        ? Theme.wash-selected
+                        : select-touch.has-hover ? Theme.wash-hover : transparent;
+                    if root.controllers.length > 1: Rectangle {
+                        x: 0px;
+                        y: (parent.height - self.height) / 2;
+                        width: 12px;
+                        height: 12px;
+                        border-radius: 6px;
+                        background: transparent;
+                        border-width: 1px;
+                        border-color: index == root.selected-controller ? Theme.accent : Theme.border-strong;
+                        if index == root.selected-controller: Rectangle {
+                            x: 2px;
+                            y: 2px;
+                            width: 6px;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
                     }
+                    name := Text {
+                        x: root.controllers.length > 1 ? 19px : 0px;
+                        y: 0px;
+                        width: parent.width - self.x;
+                        height: parent.height;
+                        text: controller.display-name;
+                        color: Theme.ink;
+                        font-family: Theme.font;
+                        font-size: Theme.text-body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    forward-focus: selection-keyboard;
+                    selection-keyboard := FocusScope {
+                        key-pressed(event) => {
+                            if event.text == Key.Return || event.text == " " {
+                                root.selected-controller = index; root.controller-selected(index); return accept;
+                            }
+                            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                                root.selected-controller = max(0, min(root.controllers.length - 1, root.selected-controller + (event.text == Key.UpArrow ? -1 : 1)));
+                                root.controller-selected(root.selected-controller); return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                    select-touch := TouchArea {
+                        clicked => { selection-keyboard.focus(); root.selected-controller = index; root.controller-selected(index); }
+                        changed has-hover => {
+                            root.hovered-name = self.has-hover && name.preferred-width > name.width ? controller.display-name : "";
+                            root.tooltip-y = max(0px, min(root.height - 52px, list.y + row.y + list.viewport-y + row.height));
+                        }
+                    }
+                    accessible-role: radio-button;
+                    accessible-label: controller.display-name;
+                    accessible-checked: index == root.selected-controller;
+                    accessible-action-default => { root.selected-controller = index; root.controller-selected(index); }
                 }
-            }
-            confirmation := Text {
-                visible: root.confirming-disconnect;
-                x: 10px; y: footer.y + footer.height + 6px; width: parent.width - 20px; height: self.preferred-height;
-                text: ServerStrings.confirm-disconnect; color: #d92d20; font-size: 12px; wrap: word-wrap;
-            }
-            if root.file-transfer-visible: VerticalLayout {
-                x: 10px; y: root.height - 62px; width: parent.width - 20px; height: 52px; spacing: 2px;
-                Text { text: root.current-file-name; color: #596575; font-size: 11px; overflow: elide; }
-                Text { text: root.file-size-text; color: #596575; font-size: 11px; overflow: elide; }
-                Text { text: round(root.file-progress * 100) + "%  " + root.file-progress-text; color: #2463c7; font-size: 11px; overflow: elide; }
+                status := Text {
+                    visible: root.controllers.length == 1;
+                    x: parent.width - self.preferred-width;
+                    y: 0px;
+                    width: self.preferred-width;
+                    height: Theme.control-height;
+                    text: ServerStrings.connected;
+                    color: Theme.success;
+                    font-family: Theme.font;
+                    font-size: Theme.text-caption;
+                    vertical-alignment: center;
+                }
+                disconnect := SessionButton {
+                    visible: root.controllers.length > 1;
+                    x: parent.width - self.width;
+                    y: (Theme.control-height - self.height) / 2;
+                    text: ServerStrings.disconnect;
+                    danger: true;
+                    clicked => { root.confirming-disconnect = false; root.disconnect-controller(controller.remote-id); }
+                }
+                if index < root.controllers.length - 1: Hairline {
+                    y: Theme.control-height;
+                    width: parent.width;
+                }
             }
         }
+
+        // ---- footer: one accent action, one quiet destructive link ------
+        Hairline {
+            x: root.pad;
+            y: list.y + root.list-height + Theme.space-3;
+            width: parent.width - 2 * root.pad;
+        }
+        footer := Rectangle {
+            x: root.pad;
+            y: list.y + root.list-height + Theme.space-3 + 1px + Theme.space-3;
+            width: parent.width - 2 * root.pad;
+            height: root.footer-height;
+            send-file := PrimaryButton {
+                x: 0px;
+                y: 0px;
+                width: max(76px, parent.width - disconnect-all.width - Theme.space-3);
+                height: Theme.control-height;
+                visible: !root.confirming-disconnect;
+                text: ServerStrings.send-file;
+                // Additional files join the queue while the current transfer continues.
+                clicked => { root.select-file(); }
+            }
+            cancel-send := SecondaryButton {
+                x: 0px;
+                y: 0px;
+                width: max(76px, parent.width - disconnect-all.width - Theme.space-3);
+                height: Theme.control-height;
+                visible: root.confirming-disconnect;
+                text: ServerStrings.cancel;
+                clicked => { root.confirming-disconnect = false; }
+            }
+            disconnect-all := SessionButton {
+                x: parent.width - self.width;
+                y: (parent.height - self.height) / 2;
+                text: root.controllers.length > 1 ? ServerStrings.disconnect-all : ServerStrings.disconnect-one;
+                danger: true;
+                clicked => {
+                    if root.controllers.length == 1 { root.disconnect-controller(root.controllers[0].remote-id); }
+                    else if root.confirming-disconnect { root.confirming-disconnect = false; root.disconnect-all(); }
+                    else { root.confirming-disconnect = true; }
+                }
+            }
+        }
+
+        confirmation := Text {
+            visible: root.confirming-disconnect;
+            x: root.pad;
+            y: footer.y + footer.height + Theme.space-2;
+            width: parent.width - 2 * root.pad;
+            height: self.preferred-height;
+            text: ServerStrings.confirm-disconnect;
+            color: Theme.danger;
+            font-family: Theme.font;
+            font-size: Theme.text-caption;
+            wrap: word-wrap;
+        }
+
+        if root.file-transfer-visible: VerticalLayout {
+            x: root.pad;
+            y: root.height - root.pad - 52px;
+            width: parent.width - 2 * root.pad;
+            height: 52px;
+            padding: 0px;
+            spacing: Theme.space-1;
+            alignment: start;
+            Text {
+                text: root.current-file-name;
+                color: Theme.ink;
+                font-family: Theme.font;
+                font-size: Theme.text-caption;
+                overflow: elide;
+            }
+            Text {
+                text: root.file-size-text;
+                color: Theme.ink-muted;
+                font-family: Theme.font;
+                font-size: Theme.text-caption;
+                overflow: elide;
+            }
+            Text {
+                text: round(root.file-progress * 100) + "%  " + root.file-progress-text;
+                color: Theme.accent;
+                font-family: Theme.font;
+                font-size: Theme.text-caption;
+                overflow: elide;
+            }
+        }
+
         // Draw outside the scrolling list so its last row can reveal its name.
-        if root.hovered-name != "": Rectangle {
-            x: 10px; y: root.tooltip-y; width: 205px; height: tip.preferred-height + 12px; z: 20;
-            background: #24272d; border-radius: UiRadius.control;
-            tip := Text { x: 6px; y: 6px; width: parent.width - 12px; text: root.hovered-name; color: white; font-size: 12px; wrap: word-wrap; }
+        if root.hovered-name != "": FloatingSurface {
+            x: root.pad;
+            y: root.tooltip-y;
+            width: parent.width - 2 * root.pad;
+            height: tip.preferred-height + Theme.space-3;
+            level: 2;
+            z: 20;
+            tip := Text {
+                x: Theme.space-2;
+                y: Theme.space-1;
+                width: parent.width - 2 * Theme.space-2;
+                text: root.hovered-name;
+                color: Theme.ink;
+                font-family: Theme.font;
+                font-size: Theme.text-caption;
+                wrap: word-wrap;
+            }
         }
     }
 }
 
 // Standalone surface for UI snapshots and component rendering tests.
 export component ServerWindow inherits Window {
-    preferred-width: 225px;
+    preferred-width: 232px;
     preferred-height: panel.content-height;
+    background: Theme.canvas;
     in property <[ControllerEntry]> controllers <=> panel.controllers;
     in property <bool> sending-file <=> panel.sending-file;
     in property <bool> file-transfer-visible <=> panel.file-transfer-visible;

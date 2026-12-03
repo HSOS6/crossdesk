@@ -27,18 +27,26 @@
 #include "privacy_controller.h"
 #include "runtime/gui_state.h"
 #include "runtime/disconnect_lock_policy.h"
+#include "runtime/controller_transport_epoch.h"
+#include "runtime/quick_apps_worker.h"
 #include "runtime/display_resolution_restoration.h"
 #include "runtime/announcement_inbox.h"
 #include "runtime/peer_event_handler.h"
 #include "runtime/peer_transport.h"
 #include "runtime/privacy_session_policy.h"
 #include "runtime/trusted_devices.h"
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+#include "runtime/network_monitor.h"
+#endif
 #ifdef __APPLE__
 #include "platform/macos/gui/runtime/mac_permission_migration.h"
 #endif
 #ifdef _WIN32
 #include "local_host_channel.h"
+#include "platform/windows/remote_system_operations.h"
+#include "platform/windows/input/touch_input.h"
 #include "runtime/local_host_status.h"
+#include "runtime/mirror_epoch_policy.h"
 #endif
 
 namespace crossdesk {
@@ -72,7 +80,8 @@ class GuiRuntime : protected gui_detail::GuiState {
   bool ShutdownDrained();
   void RegisterStreams(MiniRtcPeerPtr* peer, size_t display_count);
   void ConnectLan(const std::string& address, unsigned port,
-                  std::string password, bool remember_password = false);
+                  std::string password, bool remember_password = false,
+                  ConnectionIntent intent = ConnectionIntent::Desktop);
   int WithController(
       const std::string& id,
       const std::function<int(MiniRtcPeerPtr*, const std::string&)>& operation,
@@ -97,16 +106,21 @@ class GuiRuntime : protected gui_detail::GuiState {
   int CreateConnectionPeer();
   int ConnectTo(const std::string& remote_id, const char* password,
                 bool remember_password, bool bypass_presence_check = false,
-                bool background = false);
+                bool background = false,
+                ConnectionIntent intent = ConnectionIntent::Desktop);
   // UI thread: mute this receiver without stopping audio for other controllers.
   void MuteRemoteAudio(const std::shared_ptr<RemoteSession>& props);
   void UnmuteRemoteAudio(const std::shared_ptr<RemoteSession>& props);
   int RequestSingleDevicePresence(const std::string& remote_id,
-                                  const char* password, bool remember_password);
+                                  const char* password, bool remember_password,
+                                  ConnectionIntent intent = ConnectionIntent::Desktop);
   int ForceSignalReconnect();
 
   void HandleRecentConnections();
   void HandleConnectionStatusChange();
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+  void HandleNetworkChange();
+#endif
   void HandlePendingRejoins();
   void CancelPendingConnection(const std::string& remote_id);
   void HandlePendingPresenceProbe();
@@ -124,6 +138,9 @@ class GuiRuntime : protected gui_detail::GuiState {
   bool PublishSharedIdentity(bool include_config = false);
   bool PrepareSharedGuiIdentity(bool import_existing);
   bool TrustedControllerAllowed(const std::string& remote_id);
+  // Cleared while the user has switched "allow remote assistance" off: no
+  // controller is authorized and connected ones are closed by the UI tick.
+  std::atomic<bool> incoming_control_allowed_{true};
   bool BeginControllerTrust(const std::string& remote_id, PeerEventHandler* events);
   void ForgetControllerTrust(const std::string& remote_id, PeerEventHandler* events);
   bool HandleDeviceTrustMessage(const std::string& remote_id, PeerEventHandler* events,
@@ -185,6 +202,32 @@ class GuiRuntime : protected gui_detail::GuiState {
   std::mutex automation_mutex_;
   std::deque<std::function<void()>> automation_tasks_;
   bool automation_closing_ = false;
+  ControllerTransportEpochs controller_transport_epochs_;
+  quick_apps::Worker quick_apps_worker_;
+#ifdef _WIN32
+  struct PortFrame {
+    std::string device, wire;
+    std::shared_ptr<RemoteSession> viewer;
+    ControllerTransportEpochs::Lease lease;
+    int64_t stamp;
+  };
+  std::mutex port_frames_mutex_;
+  std::deque<PortFrame> port_frames_;
+#endif
+#ifdef _WIN32
+  RemoteSpeakerMute remote_speaker_mute_;
+  WindowsTouchInput remote_touch_;
+  using TouchTransport = TouchTransportState<PeerEventHandler>;
+  std::map<std::string, TouchTransport> touch_transport_;
+  uint64_t next_touch_epoch_ = 0;
+  std::map<std::string, std::string> touch_owner_keys_;
+  std::map<std::string, bool> touch_service_routes_;
+  std::map<std::string, uint32_t> touch_route_sequences_;
+  std::string touch_exclusive_controller_;
+  bool ReleaseRemoteTouch(const std::string& id);
+  bool TouchInputAvailable();
+  std::mutex touch_transport_mutex_;
+#endif
   InputOutcome InjectRemoteMouse(const RemoteAction& action, int display);
   std::string gallery_group_control_id_;
 
@@ -236,6 +279,7 @@ class GuiRuntime : protected gui_detail::GuiState {
   uint64_t next_controller_epoch_ = 0;
   uint64_t next_local_host_status_ = 0;
   LocalHostStatus local_host_status_;
+  MirrorEpochPolicy mirror_epoch_policy_;
   std::atomic<bool> local_host_profile_dirty_{true};
   nlohmann::json pending_local_config_;
   uint64_t next_local_config_request_ = 0;
@@ -257,6 +301,17 @@ class GuiRuntime : protected gui_detail::GuiState {
     return !unattended_host_;
 #endif
   }
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+  // The monitor worker only updates these shared latches; it never captures
+  // or dereferences GuiRuntime, and Stop() joins it before teardown.
+  std::shared_ptr<std::atomic<bool>> network_change_pending_ =
+      std::make_shared<std::atomic<bool>>(false);
+  std::shared_ptr<std::atomic<int64_t>> network_change_at_ms_ =
+      std::make_shared<std::atomic<int64_t>>(0);
+  std::unique_ptr<NetworkMonitor> network_monitor_;
+  std::atomic<bool> signal_was_connected_{false};
+  std::atomic<bool> network_recovery_attempted_{false};
+#endif
   AnnouncementInbox announcements_;
   PrivacySessionPolicy privacy_sessions_;
   DisconnectLockPolicy disconnect_lock_;
@@ -295,6 +350,10 @@ class GuiRuntime : protected gui_detail::GuiState {
   RemoteResolutionStore remote_resolutions_;
   KeyboardController keyboard_;
   RemoteInputDispatcher remote_input_;
+  // Session-window chords recognised in the captured keyboard stream, in
+  // order. Filled by SessionDeviceManager and drained by the application shell
+  // on the same UI tick.
+  std::vector<SessionHotkey> pending_session_hotkeys_;
   std::shared_ptr<PeerEventHandler> peer_events_;
   // Wakes the UI thread so a decoded frame is presented immediately instead of
   // waiting for the next fallback timer tick. Set once by the application shell

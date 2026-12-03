@@ -23,6 +23,7 @@
 #include "display_info.h"
 #include "features/input/captured_keyboard_queue.h"
 #include "features/input/remote_mouse_buttons.h"
+#include "features/input/session_hotkeys.h"
 #include "screen_sharing_power.h"
 #include "speaker_capture_controller.h"
 
@@ -30,6 +31,7 @@ struct SDL_AudioStream;
 
 namespace crossdesk {
 
+struct TouchGeometry;
 class GuiRuntime;
 class DeviceControllerFactory;
 class ScreenCapturerFactory;
@@ -57,6 +59,11 @@ public:
   int EnsureCaptureReady();
   int StartScreenCapturer();
   int StopScreenCapturer();
+#ifdef _WIN32
+  void SetControllerFrameRate(const std::string& remote_id, int fps, bool accepted);
+  bool SupportsHighFrameRateCapture() const;
+  bool SupportsCaptureFrameRate(int fps) const;
+#endif
   bool ReleaseRemoteMouseButtons();
   bool ReleaseRemoteMouseButtons(const std::string& remote_id,
                                  unsigned mask = 7);
@@ -69,6 +76,10 @@ public:
   bool OwnsNativeCursor() const;
   void SetNativeCursorPolicy(bool default_enabled, bool current_enabled);
   std::string SendServiceMouseCommand(int x, int y, int wheel, int flag);
+  std::string SendServiceTouchCommand(const std::string& controller_id,
+                                    const TouchFrame&, const TouchGeometry&);
+  std::string ReleaseServiceTouch(const std::string& controller_id);
+  std::string QueryServiceTouchSupport();
 #endif
   // Requests are asynchronous; Stop drains/revokes audio delivery before
   // returning so the connection peer can be destroyed safely.
@@ -87,6 +98,10 @@ public:
   // Open the output on the first frame and close it after the last stream ends.
   void ClearAudio(const std::string& remote_id);
   void PushAudio(const std::string& remote_id, const char *data, size_t size);
+  // Playback gain of one peer, 0..1. Kept across stream re-creation; also
+  // serialized by GuiRuntime::audio_delivery_mutex_.
+  void SetAudioGain(const std::string& remote_id, float gain);
+  void ForgetAudioGain(const std::string& remote_id);
 
   bool SupportsTextInput() const;
   bool SendTextCommand(const std::string& text);
@@ -112,6 +127,8 @@ private:
   bool ShouldCaptureCursor() const;
   bool SyncDisplayInfo();
   void SetDisplayInfoList(std::vector<DisplayInfo> displays);
+  void UpdateCaptureFrameRate(const std::vector<std::string>& controllers);
+  int RequestedCaptureFrameRate(const std::vector<std::string>& controllers) const;
   void ResetCaptureMetrics();
   uint64_t RecordCaptureCadence(std::chrono::steady_clock::time_point now,
                                 int fps, bool from_secure_desktop);
@@ -119,6 +136,7 @@ private:
   GuiRuntime &owner_;
   uint32_t output_device_ = 0;
   std::unordered_map<std::string, SDL_AudioStream*> output_streams_;
+  std::unordered_map<std::string, float> output_gains_;
   std::chrono::steady_clock::time_point next_audio_output_retry_{};
   ScreenCapturerFactory *screen_capturer_factory_ = nullptr;
   ScreenCapturer *screen_capturer_ = nullptr;
@@ -136,6 +154,8 @@ private:
   std::vector<DisplayInfo> display_info_list_;
   size_t registered_display_stream_count_ = 0;
   CapturedKeyboardQueue captured_keyboard_inputs_;
+  // Session-window chords seen by the native hook; reset with every capture.
+  SessionHotkeyFilter captured_hotkeys_;
 #if defined(_WIN32) || defined(__OHOS__)
   std::chrono::steady_clock::time_point next_keyboard_capture_retry_{};
 #endif
@@ -146,6 +166,7 @@ private:
 #endif
   std::chrono::steady_clock::time_point last_frame_time_{};
   std::chrono::steady_clock::time_point next_frame_deadline_{};
+  std::atomic<int> capture_frame_rate_{60};
   std::chrono::steady_clock::time_point next_capture_start_retry_{};
   std::mutex capture_metrics_mutex_;
   uint64_t capture_metrics_generation_ = 0;

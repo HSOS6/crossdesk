@@ -2793,7 +2793,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   main->on_open_manual_download([this] {
     const auto& latest = update_checker_->latest();
     OpenUrl(latest && !latest->download_url.empty() ? latest->download_url
-                                                   : "https://crossdesk.cn");
+                                                   : "https://github.com/HSOS6/crossdesk/releases");
   });
   main->on_open_download([this, main] {
 #if CROSSDESK_HAS_UPDATER
@@ -2831,7 +2831,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     const std::string link(url);
     if (link.starts_with("https://")) OpenUrl(link);
   });
-  main->on_open_website([this] { OpenUrl("https://crossdesk.cn"); });
+  main->on_open_website([this] { OpenUrl("https://github.com/HSOS6/crossdesk"); });
 
   main->on_open_vb_cable_website([this] { OpenUrl("https://vb-audio.com/Cable/"); });
 
@@ -2900,22 +2900,13 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
         });
   });
   main->on_open_feedback_github([this, main] {
-    if (!OpenUrl("https://github.com/kunkundi/crossdesk/issues/new/choose")) {
+    if (!OpenUrl("https://github.com/HSOS6/crossdesk/issues/new/choose")) {
       main->set_feedback_succeeded(false);
       main->set_feedback_status(UiText(localization::Literal(
           "无法打开浏览器，请访问 GitHub 项目页面。", localization_language_index_)));
     }
   });
   main->on_export_diagnostic_logs([this] { ExportDiagnosticLogs(); });
-  main->on_open_afdian_sponsor([this] {
-    OpenUrl("https://afdian.com/a/kunkundi");
-  });
-  main->on_open_github_sponsor([this] {
-    OpenUrl("https://github.com/sponsors/kunkundi");
-  });
-  main->on_open_kofi_sponsor([this] {
-    OpenUrl("https://ko-fi.com/kunkundi");
-  });
   main->on_dismiss_release_welcome([this] {
     ui_->main->set_release_welcome_open(false);
     // Retry if the initial write failed while the dialog was on screen.

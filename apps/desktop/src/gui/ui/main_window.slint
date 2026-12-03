@@ -30,7 +30,6 @@ import { DeviceGroupDialog, DeviceGroupOption } from "device_group_dialog.slint"
 import { GalleryView, GalleryTile, GalleryRecentDevice, GalleryActionDevice } from "gallery_view.slint";
 import { GalleryNetworkDialog, GalleryNetworkDevice } from "gallery_network_dialog.slint";
 import { GroupFilter } from "group_filter.slint";
-import { SpecialSponsorStrip, SponsorDirectory } from "sponsor_strip.slint";
 
 export struct RecentConnection {
     remote-id: string,
@@ -84,7 +83,6 @@ export enum HostPresence { unused, checking, offline, online }
 export enum AutostartStatus { checking, enabled, disabled, unsupported, failed }
 enum CopyFeedback { idle, success, failed }
 enum CopyTarget { address, password }
-enum SponsorPlatform { afdian, kofi, github }
 
 export global UiStrings {
     in-out property <string> window-minimize: "Minimize";
@@ -103,8 +101,6 @@ export global UiStrings {
     in-out property <string> connect: "Connect";
     in-out property <string> settings: "Settings";
     in-out property <string> about: "About";
-    in-out property <string> sponsorship-title: "Sponsorship";
-    in-out property <string> sponsor-via-afdian: "AFDIAN";
     in-out property <string> ok: "OK";
     in-out property <string> bitrate-warning: "Invalid starting bitrates were reset to these defaults when loading config.ini.";
     in-out property <string> cancel: "Cancel";
@@ -305,7 +301,6 @@ export global UiStrings {
     in-out property <string> about-build: "构建说明";
     in-out property <string> about-components: "开源组件";
     in-out property <string> about-license: "许可与版权";
-    in-out property <string> about-sponsor: "赞助";
     in-out property <string> about-update-notes: "更新说明";
     in-out property <string> about-back: "返回";
     in-out property <string> desktop-wall: "桌面墙";
@@ -1040,9 +1035,6 @@ export component MainWindow inherits Window {
     callback cancel-update;
     callback open-website;
     callback open-port-policy;
-    callback open-afdian-sponsor;
-    callback open-github-sponsor;
-    callback open-kofi-sponsor;
     callback dismiss-release-welcome;
     callback check-for-updates;
     callback signal-reconnect-requested(bool);
@@ -4343,7 +4335,7 @@ export component MainWindow inherits Window {
             x: 20px; y: 56px;
             width: parent.width - 40px;
             label: UiStrings.server-host;
-            placeholder: "signal.crossdesk.cn";
+            placeholder: "signal.example.com";
             text <=> root.server-host;
         }
         FieldRow {
@@ -4506,7 +4498,7 @@ export component MainWindow inherits Window {
         }
         Link {
             x: parent.width - 20px - self.width; y: 54px;
-            text: "crossdesk.cn";
+            text: "github.com/HSOS6/crossdesk";
             clicked => { root.open-website(); }
         }
         Text {

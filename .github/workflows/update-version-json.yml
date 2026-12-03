@@ -66,7 +66,7 @@ jobs:
         run: |
           curl --fail --silent --show-error --retry 3 --max-time 30 \
             -H 'Cache-Control: no-cache' \
-            https://version.crossdesk.cn/version.json -o current-version.json
+            https://raw.githubusercontent.com/HSOS6/crossdesk/main/version.json -o current-version.json
 
       - name: Verify public downloads and merge release metadata
         shell: bash

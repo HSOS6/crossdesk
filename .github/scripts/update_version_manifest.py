@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 
 
-DOWNLOAD_BASE = "https://downloads.crossdesk.cn/"
+RELEASES_WEB = "https://github.com/HSOS6/crossdesk/releases"
 ARTIFACTS = {
     "windows-x64": ("win-x64", "exe"),
     "windows-x86": ("win-x86", "exe"),
@@ -101,7 +101,12 @@ def release_order(metadata):
     return numbers + (0,) * (4 - len(numbers)) + (patch,)
 
 
-def artifact_downloads(directory):
+def artifact_download_url(tag, filename):
+    version = tag.removeprefix("v").removeprefix("ios-").removeprefix("android-")
+    return f"https://github.com/HSOS6/crossdesk/releases/download/v{version}/{filename}"
+
+
+def artifact_downloads(directory, tag):
     downloads = {}
     private_key = os.environ.get("CROSSDESK_UPDATE_PRIVATE_KEY", "")
     public_key = os.environ.get("CROSSDESK_UPDATE_PUBLIC_KEY", "")
@@ -121,7 +126,7 @@ def artifact_downloads(directory):
                 # Older releases may retain their unsigned APK after adding a signed one.
                 if "-unsigned-" in path.name:
                     continue
-            downloads[key] = {"url": DOWNLOAD_BASE + path.name, "filename": path.name,
+            downloads[key] = {"url": artifact_download_url(tag, path.name), "filename": path.name,
                               "version": metadata["version"], "releaseDate": metadata["releaseDate"]}
             with path.open("rb") as artifact:
                 hasher = hashlib.sha256()
@@ -132,7 +137,7 @@ def artifact_downloads(directory):
             if private_key and key.startswith(("windows-", "macos-", "linux-")) and "portable" not in key:
                 payload = json.dumps({
                     "schema": 1, "platform": key, "version": metadata["version"],
-                    "url": DOWNLOAD_BASE + path.name, "filename": path.name,
+                    "url": artifact_download_url(tag, path.name), "filename": path.name,
                     "size": path.stat().st_size, "sha256": digest,
                 }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
                 downloads[key]["update"] = sign_update(payload, private_key, public_key)
@@ -236,7 +241,7 @@ def main():
         published_date = None
     current_text = args.current.read_text()
     current = json.loads(current_text)
-    downloads = artifact_downloads(args.artifacts)
+    downloads = artifact_downloads(args.artifacts, tag)
     result = merge_release(current, tag, name, notes, downloads, published_date)
     if args.verify_downloads:
         verify_downloads(downloads)

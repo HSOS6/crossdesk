@@ -148,9 +148,11 @@ int ConfigCenter::Load(LoadMode mode) {
   persist_config_migration |=
       ini_->Delete(section_, "enable_minimize_to_tray");
   persist_config_migration |= ini_->Delete(section_, "silent_autostart");
-  // The legacy global flag carries no release identity.
+  // The legacy sponsorship keys are obsolete; drop them from existing configs.
   persist_config_migration |=
       ini_->Delete(section_, "sponsorship_prompt_dismissed");
+  persist_config_migration |=
+      ini_->Delete(section_, "sponsorship_prompt_dismissed_version");
 
   language_ = LanguageFromSetting(
       ini_->GetLongValue(section_, "language", LanguageSettingValue(language_)));
@@ -311,8 +313,7 @@ int ConfigCenter::Load(LoadMode mode) {
       ini_->GetBoolValue(section_, "portable_service_prompt_suppressed",
                         portable_service_prompt_suppressed_);
   last_presented_release_ = ini_->GetValue(
-      section_, "last_presented_release",
-      ini_->GetValue(section_, "sponsorship_prompt_dismissed_version", ""));
+      section_, "last_presented_release", "");
 
   const char* file_transfer_save_path_value =
       ini_->GetValue(section_, "file_transfer_save_path", nullptr);

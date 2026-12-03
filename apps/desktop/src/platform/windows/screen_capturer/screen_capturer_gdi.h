@@ -23,7 +23,7 @@ namespace crossdesk {
 
 class ScreenCapturerGdi : public ScreenCapturer {
  public:
-  ScreenCapturerGdi();
+  explicit ScreenCapturerGdi(const std::atomic<int>* live_frame_rate = nullptr);
   ~ScreenCapturerGdi();
 
  public:
@@ -49,7 +49,7 @@ class ScreenCapturerGdi : public ScreenCapturer {
   }
   bool SetFrameRate(int fps) override {
     if (fps < 1 || fps > 60) return false;
-    fps_.store(fps, std::memory_order_relaxed);
+    fps_ = fps;
     return true;
   }
   bool SupportsFrameRate(int fps) const override { return fps >= 1 && fps <= 60; }
@@ -68,7 +68,8 @@ class ScreenCapturerGdi : public ScreenCapturer {
   int initial_monitor_index_ = 0;
   std::atomic<bool> show_cursor_{true};
   std::thread thread_;
-  std::atomic<int> fps_{60};
+  int fps_ = 60;
+  const std::atomic<int>* const live_frame_rate_;
   cb_desktop_data callback_ = nullptr;
 
   unsigned char* nv12_frame_ = nullptr;

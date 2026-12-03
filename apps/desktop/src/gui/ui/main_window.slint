@@ -41,6 +41,9 @@ export struct RecentConnection {
     lan: bool,
     endpoint: string,
     connected: bool,
+    incoming: bool,
+    source: string,
+    last-connected: string,
     thumbnail: image,
     has-thumbnail: bool,
     platform: string,
@@ -77,8 +80,10 @@ export struct ReleaseNoteBlock {
 }
 
 export enum UpdateCheckStatus { idle, checking, up-to-date, available, failed }
+export enum HostPresence { unused, checking, offline, online }
 export enum AutostartStatus { checking, enabled, disabled, unsupported, failed }
 enum CopyFeedback { idle, success, failed }
+enum CopyTarget { address, password }
 enum SponsorPlatform { afdian, kofi, github }
 
 export global UiStrings {
@@ -101,6 +106,7 @@ export global UiStrings {
     in-out property <string> sponsorship-title: "Sponsorship";
     in-out property <string> sponsor-via-afdian: "AFDIAN";
     in-out property <string> ok: "OK";
+    in-out property <string> bitrate-warning: "Invalid starting bitrates were reset to these defaults when loading config.ini.";
     in-out property <string> cancel: "Cancel";
     in-out property <string> save: "Save";
     in-out property <string> new-password: "New password (6 characters)";
@@ -112,6 +118,8 @@ export global UiStrings {
     in-out property <string> codec: "Video codec";
     in-out property <string> desktop-rate-control-hint: "Prefer low-load encoding for new desktop connections when supported. Existing connections keep their settings.";
     in-out property <string> desktop-rate-control: "Low-load encoding";
+    in-out property <string> clipboard-sync: "Clipboard sync";
+    in-out property <string> clipboard-sync-hint: "Allow two-way sync of copied text and files. Use the toolbar to turn it off for individual devices.";
     in-out property <string> pause-video-when-minimized: "Pause video when minimized";
     in-out property <string> pause-video-when-minimized-hint: "Pause video reception when the control window is minimized to reduce local decoding resource usage.";
     in-out property <string> force-relay: "Force relay";
@@ -121,7 +129,12 @@ export global UiStrings {
     in-out property <string> save-remote-previews: "Save remote screen previews";
     in-out property <string> unknown-platform: "Unknown platform";
     in-out property <string> privacy-local-unlock: "Allow privacy screen unlock while controlled";
-    in-out property <string> privacy-black-screen: "Use a black privacy screen";
+    in-out property <string> auto-virtual-display: "Create a virtual display when no monitor is connected";
+    in-out property <string> keyboard-settings: "Keyboard";
+    in-out property <string> swap-macos-ctrl-cmd: "Swap Ctrl and Command on macOS";
+    in-out property <string> swap-macos-ctrl-cmd-hint: "When controlling macOS, Ctrl sends Command and Win or Super sends Control.";
+    in-out property <string> privacy-mode: "Privacy screen mode";
+    in-out property <string> mute-local-audio: "Sound on controller only";
     in-out property <string> privacy-on-connect: "Privacy screen on connect";
     in-out property <string> lock-on-disconnect: "Lock screen on disconnect";
     in-out property <string> file-save-path: "File save path";
@@ -132,8 +145,14 @@ export global UiStrings {
     in-out property <string> copyright: "© 2026 by JUNKUN DI. All rights reserved.";
     in-out property <string> license: "Licensed under GNU GPL v3.";
     in-out property <string> signal-connected: "Signal server connected";
+    in-out property <string> host-online;
+    in-out property <string> host-offline;
+    in-out property <string> host-checking;
     in-out property <string> signal-disconnected: "Signal server disconnected";
     in-out property <string> tls-error: "Server certificate invalid or expired. Retrying automatically.";
+    in-out property <string> register-device;
+    in-out property <string> confirm-register-device;
+    in-out property <string> identity-rejected;
     in-out property <string> signal-reconnect: "Reconnect";
     in-out property <string> signal-reconnecting: "Reconnecting...";
     in-out property <string> update-available: "A new version is available";
@@ -157,7 +176,14 @@ export global UiStrings {
     in-out property <string> permission-required: "The application requires the following permissions:";
     in-out property <string> screen-recording-permission: "Screen recording permission";
     in-out property <string> accessibility-permission: "Accessibility permission";
+    in-out property <string> built-in-microphone: "Built-in virtual microphone";
+    in-out property <string> receive-microphone: "Receive a remote microphone";
+    in-out property <string> download-vb-cable: "Download VB-CABLE";
+    in-out property <string> microphone-setup-description;
+    in-out property <string> microphone-restart-description;
+    in-out property <string> microphone-package-description;
     in-out property <string> system-permissions: "System permissions";
+    in-out property <string> manage-system-permissions: "管理系统权限";
     in-out property <string> permission-migration-running: "正在迁移权限…";
     in-out property <string> permission-migration-failed;
     in-out property <string> retry-permission-migration: "Retry migration";
@@ -180,7 +206,7 @@ export global UiStrings {
     in-out property <string> do-not-remind: "Do not remind again";
     in-out property <string> notification: "Notification";
     in-out property <string> service-suppressed-message: "You will not be reminded again. You can install the service later in Settings.";
-    in-out property <string> codec-h264: "H.264";
+    in-out property <string> codec-auto: "H.264 / H.265 (prefer H.265)";
     in-out property <string> codec-av1: "AV1";
     in-out property <string> self-hosted-settings: "Self-hosted server settings";
     in-out property <string> access-website: "Website: ";
@@ -520,6 +546,7 @@ export component MainWindow inherits Window {
     out property <float> gallery-video-height: gallery.video-height;
     out property <float> gallery-preview-width: gallery.preview-width;
     out property <float> gallery-preview-height: gallery.preview-height;
+    out property <bool> gallery-pointer-shift: gallery.pointer-shift;
     callback gallery-pointer(PointerEventButton, PointerEventKind, length, length);
     callback gallery-scroll(length, length, length, length);
     callback gallery-key(string, bool, bool, bool, bool, bool);
@@ -553,21 +580,24 @@ export component MainWindow inherits Window {
     callback toggle-gallery-fullscreen();
     callback gallery-action(string, string);
     callback gallery-swap(string, string) -> bool;
+    callback gallery-add-ip(string, string, string, bool) -> bool;
     callback gallery-add-device(string, string, string, bool) -> bool;
     callback gallery-import-recent(string) -> bool;
     in-out property <bool> device-group-open: false;
     private property <string> device-group-id;
+    private property <string> device-group-subtitle;
     private property <string> device-group-name;
     in property <[DeviceGroupOption]> device-group-options;
     in property <string> device-group-error;
     in-out property <string> device-group-new-name;
     callback device-group-action(string, string);
     callback device-group-save(string) -> bool;
-    function open-device-groups(id: string, name: string) {
+    function open-device-groups(id: string, name: string, endpoint: string) {
         root.gallery-action("release", "");
         focus-sink.focus();
         root.recent-tooltip-visible = false;
         root.device-group-id = id;
+        root.device-group-subtitle = endpoint == "" ? "ID  " + id : endpoint;
         root.device-group-name = name;
         root.device-group-new-name = "";
         root.device-group-action("open", id);
@@ -599,6 +629,16 @@ export component MainWindow inherits Window {
     in property <string> local-id: "";
     in property <string> local-password: "";
     in property <bool> ip-direct-enabled: true;
+    in property <bool> id-connections-blocked;
+    in property <bool> ip-only-saved;
+    in property <bool> can-change-ip-only;
+    in property <string> ip-only-status;
+    changed id-connections-blocked => {
+        if root.id-connections-blocked {
+            root.confirm-registration = false;
+            if !root.lan-mode { root.reset-password-open = false; }
+        }
+    }
     changed ip-direct-enabled => {
         if !root.ip-direct-enabled {
             root.lan-port-dirty = false;
@@ -643,7 +683,10 @@ export component MainWindow inherits Window {
     private property <bool> lan-password-visible: true;
     private property <bool> active-password-visible: root.lan-mode ? root.lan-password-visible : root.password-visible;
     private property <string> active-password: root.lan-mode ? root.lan-new-password : root.local-password;
-    function set-connection-mode(lan: bool) {
+    changed active-password => {
+        if root.copy-target == CopyTarget.password { root.copy-feedback = CopyFeedback.idle; }
+    }
+    public function set-connection-mode(lan: bool) {
         recent-group-filter.close-menu();
         if root.lan-mode { root.ip-connection-draft = root.remote-id-input; }
         else { root.id-connection-draft = root.remote-id-input; }
@@ -655,29 +698,31 @@ export component MainWindow inherits Window {
         focus-sink.focus();
     }
     function select-connection-mode(lan: bool) {
-        if !root.ip-direct-enabled || root.connection-pending || root.lan-connecting || root.lan-mode == lan { return; }
+        if root.id-connections-blocked || !root.ip-direct-enabled || root.connection-pending || root.lan-connecting || root.lan-mode == lan { return; }
         root.set-connection-mode(lan);
         root.connection-mode-changed(lan);
     }
     function submit-connection() {
         if root.connection-pending || root.lan-connecting { return; }
         if root.lan-mode {
-            root.request-lan-connection(root.remote-id-input);
+            root.request-lan-connection(root.remote-id-input, "", false);
         } else { root.connect-requested(root.remote-id-input); }
     }
-    public function request-lan-connection(address: string) {
+    public function request-lan-connection(address: string, password: string, remember: bool) {
         if !root.ip-direct-enabled || root.connection-pending || root.lan-connecting || root.lan-open { return; }
-        root.lan-access-password = "";
-        root.lan-remember-password = false;
-        let error = root.lan-prepare-connect(address);
+        root.lan-access-password = password;
+        root.lan-remember-password = remember;
+        let error = root.lan-prepare-connect(address, password == "");
         root.connection-input-error = error == "Invalid LAN endpoint"
-            ? GalleryStrings.texts[55]
+            ? GalleryStrings.texts[236]
             : LanStrings.error-message(error);
         if error == "" {
             root.lan-open = true;
-            if root.lan-remember-password && root.lan-access-password != "" && root.lan-retry-after == 0 {
+            if root.lan-access-password != "" && root.lan-retry-after == 0 {
                 root.submit-connection-password();
             }
+        } else {
+            root.lan-access-password = "";
         }
     }
     in-out property <bool> lan-listening;
@@ -737,10 +782,11 @@ export component MainWindow inherits Window {
     in-out property <bool> lan-remember-password;
     in-out property <string> lan-new-password;
     in-out property <string> lan-message;
+    in-out property <string> lan-key-change;
     callback lan-reset-password;
     callback lan-copy-text(string) -> bool;
     callback lan-cancel-connect;
-    callback lan-prepare-connect(string) -> string;
+    callback lan-prepare-connect(string, bool) -> string;
     callback lan-connect(string, string, string, bool);
     private property <bool> prompt-password-required: root.lan-open || root.connection-password-required;
     private property <bool> prompt-validating: root.lan-open ? root.lan-connecting : root.connection-validating;
@@ -748,9 +794,12 @@ export component MainWindow inherits Window {
     private property <string> prompt-status-text: !root.lan-open ? root.connection-status-text
         : root.lan-connecting ? UiStrings.connecting
         : root.lan-retry-after > 0 ? GalleryStrings.retry-after(root.lan-retry-after)
+        : root.lan-message == "DirectPortUnreachable" ? GalleryStrings.texts[228] + " " + root.lan-remote-port
+        : root.lan-key-change != "" ? GalleryStrings.texts[222] + "\n" + root.lan-key-change
         : root.lan-message == "InvalidCredentials" ? UiStrings.reinput-password
         : root.lan-message == "" || root.lan-message == "AuthenticationRateLimited" ? UiStrings.input-password
         : LanStrings.error-message(root.lan-message);
+    in-out property <string> lan-prompt-endpoint;
     function submit-connection-password() {
         if root.lan-open {
             if root.lan-connecting || root.lan-retry-after > 0 || root.lan-access-password.character-count != 6 { return; }
@@ -769,16 +818,56 @@ export component MainWindow inherits Window {
     in-out property <string> remote-id-input: "";
     in property <bool> password-visible: true;
     in property <bool> password-change-pending: false;
+    in property <HostPresence> host-presence: unused;
     in property <bool> signal-connected: false;
+    in property <bool> identity-rejected;
+    private property <bool> confirm-registration;
+    changed identity-rejected => { if !root.identity-rejected { root.confirm-registration = false; } }
     in property <bool> signal-reconnecting: false;
     in property <bool> signal-tls-error: false;
     in property <[RecentConnection]> recent-connections;
     // Decode size for a device's last-session preview (device page).
     out property <length> recent-preview-width: max(1px, root.width - Theme.rail-width - 78px);
     out property <length> recent-preview-height: 300px;
+    in-out property <bool> recent-incoming: false;
+    callback recent-direction-selected();
+    function select-history-direction(incoming: bool) {
+        if root.recent-incoming != incoming {
+            root.recent-incoming = incoming;
+            root.recent-direction-selected();
+        }
+    }
+    changed recent-incoming => {
+        recent-group-filter.close-menu();
+        root.recent-tooltip-visible = false;
+        root.recent-tooltip-index = -1;
+        root.recent-tooltip-id = "";
+        recent-scroll.viewport-x = 0px;
+    }
     in property <[string]> recent-groups: [GalleryStrings.texts[57], GalleryStrings.texts[31]];
     in-out property <int> recent-group-index: 0;
     callback recent-group-selected(int);
+    public function reset-history-view() {
+        recent-group-filter.close-menu();
+        recent-scroll.viewport-x = 0px;
+        root.recent-tooltip-visible = false;
+        root.recent-tooltip-id = "";
+        root.recent-tooltip-index = -1;
+        root.alias-open = false;
+        root.rename-group-open = false;
+        root.delete-open = false;
+        root.disconnect-open = false;
+        root.device-group-open = false;
+        root.lan-open = false;
+        root.lan-access-password = "";
+        root.lan-remember-password = false;
+        root.connection-password = "";
+        root.connection-remember-password = false;
+        root.connection-input-error = "";
+        root.id-connection-draft = "";
+        root.ip-connection-draft = "";
+        root.remote-id-input = "";
+    }
     changed recent-group-index => {
         root.recent-tooltip-visible = false;
     }
@@ -830,6 +919,7 @@ export component MainWindow inherits Window {
     in property <[string]> installed-release-notes;
     in property <string> release-date: "";
     in-out property <string> offline-warning: "";
+    in-out property <string> config-warning: "";
     in property <bool> connection-dialog-open: false;
     in property <string> connection-status-text: "";
     in property <bool> connection-pending: false;
@@ -839,8 +929,13 @@ export component MainWindow inherits Window {
     in-out property <bool> connection-remember-password: false;
     in property <bool> permission-dialog-open: false;
     in property <bool> mac-permission-settings-visible: false;
+    in property <bool> vb-cable-setup-visible: false;
+    callback open-vb-cable-website;
     in property <bool> permission-migration-running: false;
     in property <bool> permission-migration-failed: false;
+    in property <bool> microphone-installer-available: true;
+    in property <bool> microphone-installed: false;
+    in property <bool> microphone-restart-required: false;
     in property <bool> screen-recording-granted: true;
     in property <bool> accessibility-granted: true;
     in-out property <bool> wayland-notice-open: false;
@@ -854,10 +949,11 @@ export component MainWindow inherits Window {
     in property <string> portable-service-status: "";
     in-out property <bool> portable-service-do-not-remind: false;
 
-    in-out property <int> language-index: 10;
+    in-out property <int> language-index: 12;
     in property <[string]> language-options;
     in-out property <int> codec-index: 0;
     in-out property <bool> ip-direct-enabled-draft: true;
+    in-out property <bool> ip-only-draft;
     in-out property <bool> lan-listen-all-draft: true;
     in property <string> settings-save-error;
     in-out property <bool> force-relay-enabled: false;
@@ -879,13 +975,27 @@ export component MainWindow inherits Window {
     in-out property <bool> daemon-enabled: false;
     in-out property <bool> save-remote-previews: true;
     in-out property <bool> desktop-realtime-rate-control: true;
+    in-out property <bool> clipboard-sync-enabled: true;
     in-out property <bool> pause-video-when-minimized: true;
     // Show the preference on every platform; only adapted hosts can change it.
+    in property <bool> mute-local-audio-available: false;
+    in-out property <bool> mute-local-audio: false;
     in property <bool> privacy-setting-available: false;
     in-out property <bool> privacy-on-connect-enabled: false;
     in-out property <bool> privacy-local-unlock-allowed: true;
-    in property <bool> privacy-black-screen-available: false;
-    in-out property <bool> privacy-black-screen: false;
+    in property <bool> auto-virtual-display-available: false;
+    in-out property <bool> auto-virtual-display: true;
+    in property <bool> swap-macos-ctrl-cmd-available: false;
+    in-out property <bool> swap-macos-ctrl-cmd: false;
+    private property <bool> saved-swap-macos-ctrl-cmd: false;
+    out property <bool> swap-macos-ctrl-cmd-edited: root.swap-macos-ctrl-cmd != root.saved-swap-macos-ctrl-cmd;
+    public function sync-swap-macos-ctrl-cmd(saved: bool) {
+        if !root.swap-macos-ctrl-cmd-edited { root.swap-macos-ctrl-cmd = saved; }
+        root.saved-swap-macos-ctrl-cmd = saved;
+    }
+    in property <[string]> privacy-mode-options;
+    in property <[bool]> privacy-modes-enabled;
+    in-out property <int> privacy-mode-index: 0;
     in property <bool> lock-on-disconnect-available: false;
     in-out property <bool> lock-on-disconnect-enabled: false;
     in-out property <bool> trusted-devices-only: false;
@@ -900,12 +1010,14 @@ export component MainWindow inherits Window {
     in-out property <string> trust-pairing-input;
     callback trust-action(string, string, string);
     in-out property <string> file-save-path: "";
+    in property <bool> receive-folder-pending: false;
     in-out property <string> server-host: "";
     in-out property <string> server-port: "";
     in-out property <string> self-host-settings-error: "";
     in property <bool> settings-session-active: false;
 
     callback copy-local-id() -> bool;
+    callback copy-password(string) -> bool;
     callback toggle-password-visibility;
     callback refresh-password;
     callback reset-password(string) -> bool;
@@ -933,13 +1045,14 @@ export component MainWindow inherits Window {
     callback open-kofi-sponsor;
     callback dismiss-release-welcome;
     callback check-for-updates;
-    callback signal-reconnect-requested;
+    callback signal-reconnect-requested(bool);
     callback connection-cancel;
     callback connection-acknowledge;
     callback connection-submit-password(string, bool);
     callback reset-remote-id;
     callback request-screen-recording-permission;
     callback request-accessibility-permission;
+    callback install-virtual-microphone;
     callback open-permissions;
     callback dismiss-permissions;
     callback retry-permission-migration;
@@ -1034,8 +1147,9 @@ export component MainWindow inherits Window {
         && !root.account-open
         && !root.self-host-settings-open && !root.about-open && !root.feedback-open
         && !root.update-dialog-visible && !root.messages-open
-        && !root.update-confirm-open
-        && !root.reset-password-open && !root.alias-open && !root.delete-open
+        && !root.confirm-registration && !root.update-confirm-open
+        && !root.reset-password-open && !root.alias-open
+        && !root.rename-group-open && !root.delete-open
         && !root.disconnect-open
         && !root.device-group-open && !root.connection-dialog-open && !root.lan-open
         && !root.permission-dialog-open && !root.wayland-notice-open
@@ -1065,7 +1179,53 @@ export component MainWindow inherits Window {
     in-out property <bool> alias-open: false;
     private property <string> alias-remote-id: "";
     in-out property <string> alias-input: "";
+    in-out property <bool> rename-group-open: false;
+    in-out property <string> rename-group-target: "";
+    in-out property <string> rename-group-input: "";
+    in-out property <string> rename-group-error: "";
+    callback rename-group(string, string) -> bool;
+    changed rename-group-open => {
+        if !root.rename-group-open {
+            root.rename-group-target = "";
+            root.rename-group-input = "";
+            root.rename-group-error = "";
+        }
+    }
+    function open-rename-group(name: string) {
+        if name == "" { return; }
+        root.gallery-action("release", "");
+        root.recent-tooltip-visible = false;
+        root.rename-group-target = name;
+        root.rename-group-input = name;
+        root.rename-group-error = "";
+        root.rename-group-open = true;
+    }
+    function submit-rename-group() {
+        if root.rename-group-target == "" { return; }
+        if root.rename-group(root.rename-group-target, root.rename-group-input) {
+            root.rename-group-open = false;
+        }
+    }
+    public function invalidate-group-rename(message: string) {
+        root.rename-group-target = "";
+        root.rename-group-error = message;
+    }
     in-out property <bool> delete-open: false;
+    callback delete-group(string) -> bool;
+    private property <string> delete-group-name;
+    private property <bool> delete-group-failed;
+    changed delete-open => {
+        if !root.delete-open { root.delete-group-name = ""; root.delete-group-failed = false; }
+    }
+    function confirm-delete-group(name: string) {
+        if name == "" { return; }
+        root.gallery-action("release", "");
+        focus-sink.focus();
+        root.recent-tooltip-visible = false;
+        root.delete-group-name = name;
+        root.delete-group-failed = false;
+        root.delete-open = true;
+    }
     private property <string> delete-remote-id: "";
     private property <bool> delete-from-gallery: false;
     in-out property <bool> disconnect-open: false;
@@ -1078,6 +1238,12 @@ export component MainWindow inherits Window {
         focus-sink.focus();
     }
     private property <CopyFeedback> copy-feedback: idle;
+    private property <CopyTarget> copy-target: address;
+    function show-copy-feedback(target: CopyTarget, success: bool) {
+        root.copy-target = target;
+        root.copy-feedback = success ? CopyFeedback.success : CopyFeedback.failed;
+        copy-timer.restart();
+    }
     private property <bool> compact-language: GalleryStrings.language == 0 || GalleryStrings.language == 3 || GalleryStrings.language == 4 || GalleryStrings.language == 5;
     private property <bool> recent-tooltip-visible: false;
     private property <int> recent-tooltip-index: -1;
@@ -1086,8 +1252,6 @@ export component MainWindow inherits Window {
     private property <string> recent-tooltip-name: "";
     private property <string> recent-tooltip-host: "";
     private property <string> recent-tooltip-id: "";
-    private property <string> recent-tooltip-groups: "";
-    private property <bool> recent-tooltip-online: false;
     private property <length> recent-tooltip-pointer-x: 0px;
     private property <length> recent-tooltip-pointer-y: 0px;
     private property <bool> dialog-focus-pending: false;
@@ -2992,6 +3156,36 @@ export component MainWindow inherits Window {
                                     clicked => { root.open-save-folder(); }
                                 }
                             }
+                            SettingCard {
+                                icon: Ico.copy;
+                                title: UiStrings.clipboard-sync;
+                                description: UiStrings.clipboard-sync-hint;
+                                state-text: root.clipboard-sync-enabled ? "开" : "关";
+                                Toggle {
+                                    checked <=> root.clipboard-sync-enabled;
+                                    toggled(value) => { root.settings-edit(); }
+                                }
+                            }
+                            if root.mute-local-audio-available: SettingCard {
+                                icon: Ico.sound;
+                                title: UiStrings.mute-local-audio;
+                                state-text: root.mute-local-audio ? "开" : "关";
+                                Toggle {
+                                    checked <=> root.mute-local-audio;
+                                    toggled(value) => { root.settings-edit(); }
+                                }
+                            }
+                            if root.vb-cable-setup-visible: SettingCard {
+                                icon: Ico.mic;
+                                title: UiStrings.receive-microphone;
+                                description: UiStrings.microphone-setup-description;
+                                control-width: 112px;
+                                BtnOutline {
+                                    width: 112px; height: 34px;
+                                    text: UiStrings.download-vb-cable;
+                                    clicked => { root.open-vb-cable-website(); }
+                                }
+                            }
                         }
 
                         // ---------------- 安全 ----------------
@@ -3734,12 +3928,17 @@ export component MainWindow inherits Window {
     if root.device-group-open: DeviceGroupDialog {
         z: 41;
         device-id: root.device-group-id;
+        editing-enabled: !root.rename-group-open && !root.delete-open;
+        subtitle: root.device-group-subtitle;
         device-name: root.device-group-name;
         options: root.device-group-options;
         error: root.device-group-error;
         new-group <=> root.device-group-new-name;
         toggle-group(name) => { root.device-group-action("toggle", name); }
+        rename-group(name) => { root.open-rename-group(name); }
+        delete-group(name) => { root.confirm-delete-group(name); }
         save(name) => {
+            if root.rename-group-open || root.delete-open { return; }
             if root.device-group-save(name) {
                 root.device-group-action("close", "");
                 root.device-group-open = false;
@@ -3800,7 +3999,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    // ---- delete a record / a wall card ---------------------------------
+    // ---- delete a record, a wall card or a device group -----------------
     Scrim {
         open: root.delete-open;
         x: 0px; y: 0px;
@@ -3812,22 +4011,31 @@ export component MainWindow inherits Window {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         sheet-width: 340px;
-        sheet-height: 156px;
-        heading: UiStrings.delete-connection;
+        sheet-height: root.delete-group-name != "" ? (root.delete-group-failed ? 196px : 178px) : 156px;
+        heading: root.delete-group-name != "" ? GalleryStrings.texts[217] : UiStrings.delete-connection;
         Body {
             x: 20px; y: 56px;
             width: parent.width - 40px; height: 28px;
-            text: root.delete-from-gallery
+            text: root.delete-group-name != "" ? GalleryStrings.texts[218]
+                : root.delete-from-gallery
                 ? (root.gallery-group-index > 0 ? GalleryStrings.texts[104] : GalleryStrings.texts[105])
                 : UiStrings.confirm-delete;
             wrap: word-wrap;
+        }
+        if root.delete-group-failed: Muted {
+            x: 20px; y: 90px;
+            width: parent.width - 40px; height: 18px;
+            text: GalleryStrings.texts[219];
+            color: Theme.danger;
         }
         delete-ok := Btn {
             x: parent.width - 20px - self.width;
             y: parent.height - 20px - self.height;
             text: UiStrings.ok;
             clicked => {
-                if root.delete-from-gallery {
+                if root.delete-group-name != "" {
+                    if !root.delete-group(root.delete-group-name) { root.delete-group-failed = true; return; }
+                } else if root.delete-from-gallery {
                     root.gallery-action("remove", root.delete-remote-id);
                 } else { root.recent-delete(root.delete-remote-id); }
                 root.delete-open = false;
@@ -4031,7 +4239,7 @@ export component MainWindow inherits Window {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         sheet-width: 420px;
-        sheet-height: 380px;
+        sheet-height: 424px;
         heading: UiStrings.request-permissions;
         Muted {
             x: 20px; y: 56px;
@@ -4069,13 +4277,32 @@ export component MainWindow inherits Window {
                 clicked => { root.request-screen-recording-permission(); }
             }
         }
+        SetRow {
+            x: 20px; y: 174px;
+            width: parent.width - 40px;
+            label: UiStrings.built-in-microphone;
+            hint: root.microphone-restart-required ? UiStrings.microphone-restart-description
+                : !root.microphone-installed && !root.microphone-installer-available
+                ? UiStrings.microphone-package-description : UiStrings.microphone-setup-description;
+            show-divider: false;
+            if root.microphone-installed && !root.microphone-restart-required: Muted {
+                width: 60px;
+                text: UiStrings.service-installed;
+                color: Theme.success;
+            }
+            if !root.microphone-installed || root.microphone-restart-required: Link {
+                text: root.microphone-installer-available ? UiStrings.install-service : UiStrings.system-permissions;
+                enabled: root.microphone-installer-available && !root.permission-migration-running;
+                clicked => { root.install-virtual-microphone(); }
+            }
+        }
         if root.mac-permission-settings-visible: Link {
-            x: 20px; y: 178px;
+            x: 20px; y: 248px;
             text: UiStrings.system-permissions;
             clicked => { root.open-permissions(); }
         }
         if root.permission-migration-running || root.permission-migration-failed: Muted {
-            x: 20px; y: 206px;
+            x: 20px; y: 276px;
             width: parent.width - 40px; height: 32px;
             text: root.permission-migration-running
                 ? UiStrings.permission-migration-running : UiStrings.permission-migration-failed;
@@ -4085,6 +4312,7 @@ export component MainWindow inherits Window {
             x: parent.width - 20px - self.width;
             y: parent.height - 20px - self.height;
             text: root.accessibility-granted && root.screen-recording-granted
+                && root.microphone-installed && !root.microphone-restart-required
                 && !root.permission-migration-running && !root.permission-migration-failed
                 ? UiStrings.ok : UiStrings.permission-later;
             clicked => { root.dismiss-permissions(); }
@@ -4700,6 +4928,63 @@ export component MainWindow inherits Window {
         z: 110;
         dim: false;
         dismissed => { root.close-popups(); }
+    }
+
+    // ---- rename a device group ------------------------------------------
+    Scrim {
+        open: root.rename-group-open;
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        z: 42;
+    }
+    if root.rename-group-open: rename-group-focus := FocusScope {
+        z: 43;
+        width: parent.width; height: parent.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.rename-group-open = false; return accept; }
+            return reject;
+        }
+        Timer {
+            interval: 1ms;
+            running: true;
+            triggered => { self.running = false; rename-group-field.focus-input(); }
+        }
+        Sheet {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            sheet-width: 320px;
+            sheet-height: root.rename-group-error != "" ? 200px : 176px;
+            heading: GalleryStrings.texts[220];
+            rename-group-field := Field {
+                x: 20px; y: 56px;
+                width: parent.width - 40px;
+                text <=> root.rename-group-input;
+                placeholder: GalleryStrings.texts[221];
+                invalid: root.rename-group-error != "";
+                edited(v) => { if root.rename-group-target != "" { root.rename-group-error = ""; } }
+                submitted => { root.submit-rename-group(); }
+            }
+            if root.rename-group-error != "": Muted {
+                x: 20px; y: 96px;
+                width: parent.width - 40px; height: 28px;
+                text: root.rename-group-error;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+            rename-ok := Btn {
+                x: parent.width - 20px - self.width;
+                y: parent.height - 20px - self.height;
+                text: UiStrings.ok;
+                enabled: root.rename-group-target != "" && root.rename-group-input != "";
+                clicked => { root.submit-rename-group(); }
+            }
+            Link {
+                x: rename-ok.x - 24px - self.width;
+                y: rename-ok.y + (rename-ok.height - self.height) / 2;
+                text: UiStrings.cancel;
+                clicked => { root.rename-group-open = false; }
+            }
+        }
     }
 
     // ---- main menu -------------------------------------------------------
@@ -5487,6 +5772,36 @@ export component MainWindow inherits Window {
             color: Theme.dark ? #111111 : #ffffff;
             font-family: Theme.font; font-size: Theme.t-body;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        }
+    }
+
+    // Startup configuration correction: a persistent warning pill until dismissed.
+    if !root.gallery-mode && root.config-warning != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - 132px;
+        width: min(root.width - 80px, config-warning-label.preferred-width + 76px);
+        height: 40px;
+        z: 179;
+        border-radius: Theme.radius-xl;
+        background: Theme.dark ? #3a3226 : #fdf3d8;
+        drop-shadow-color: Theme.shadow-3-color;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 6px;
+        config-warning-label := Text {
+            x: 20px; width: parent.width - 60px; height: parent.height;
+            text: root.config-warning;
+            color: Theme.dark ? #e8d48b : #7a5a14;
+            font-family: Theme.font; font-size: Theme.t-body;
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        }
+        IconButton {
+            x: parent.width - 34px;
+            y: (parent.height - 26px) / 2;
+            width: 30px; height: 26px;
+            icon: Ico.close; icon-size: 14px;
+            tint: Theme.dark ? #e8d48b : #7a5a14;
+            tooltip: UiStrings.cancel;
+            clicked => { root.config-warning = ""; }
         }
     }
 }

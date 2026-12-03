@@ -227,10 +227,29 @@ final class MobileUi {
                 case "arrow":path(c,4,12,20,12);path(c,14,6,20,12,14,18);break;
                 case "keyboard_hide":
                     c.drawRoundRect(2,2,22,16,2,2,paint);for(int y=6;y<=9;y+=3)for(int x=6;x<=18;x+=4)c.drawPoint(x,y,paint);c.drawLine(7,13,17,13,paint);path(c,7,20,12,23,17,20);break;
+                case "gamepad":
+                    path(c,2,16,4,7,7,5,17,5,20,7,22,16,20,19,17,18,14,15,10,15,7,18,4,19,2,16);
+                    path(c,6,10,10,10);path(c,8,8,8,12);c.drawPoint(15,11,paint);c.drawPoint(18,9,paint);break;
                 case "keyboard":
                     c.drawRoundRect(2,5,22,19,3,3,paint);for(int y=9;y<=12;y+=3)for(int x=6;x<=18;x+=4)c.drawPoint(x,y,paint);c.drawLine(7,16,17,16,paint);break;
                 case "chat":c.drawCircle(12,12,9,paint);c.drawCircle(8.5f,12,1.3f,paint);c.drawCircle(12,12,1.3f,paint);c.drawCircle(15.5f,12,1.3f,paint);path(c,8,19,6,23,12,20);break;
                 case "display":c.drawRoundRect(2,3,22,17,2,2,paint);path(c,12,17,12,21);path(c,7,21,17,21);break;
+                case "monitor_eye":
+                    paint.setStrokeWidth(2);
+                    c.drawRoundRect(2,3,22,17,2,2,paint);
+                    path(c,12,17,12,21);
+                    path(c,8,21,16,21);
+                    Path eye = new Path();
+                    eye.setFillType(Path.FillType.EVEN_ODD);
+                    eye.moveTo(5,10);
+                    eye.quadTo(12,2,19,10);
+                    eye.quadTo(12,18,5,10);
+                    eye.close();
+                    eye.addCircle(12,10,2.3f,Path.Direction.CCW);
+                    eye.addCircle(12,10,1,Path.Direction.CW);
+                    paint.setStyle(Paint.Style.FILL);
+                    c.drawPath(eye,paint);
+                    break;
                 case "sliders":
                     for(int y=6;y<=18;y+=6){c.drawLine(3,y,21,y,paint);c.drawCircle(y==12?15:8,y,2,paint);}break;
                 case "audio":path(c,3,9,7,9,12,4,12,20,7,15,3,15,3,9);c.drawArc(10,5,21,19,-65,130,false,paint);break;

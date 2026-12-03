@@ -14,6 +14,11 @@ export global SponsorDirectory {
             logo: @image-url("icons/sponsors/hualongai.png"),
             url: "https://crossdesk.hualong-ai.com/",
         },
+        {
+            name: "ZhenAPI.AI 真API",
+            logo: @image-url("icons/sponsors/zhenapi.png"),
+            url: "https://zhenapi.ai/p/crossdesk",
+        },
     ];
 }
 
@@ -22,8 +27,8 @@ export global SponsorDirectory {
 export component SpecialSponsorStrip inherits Rectangle {
     callback open-link(string);
     in property <bool> active: true;
-    min-width: 0px; height: 56px;
-    clip: true;
+    min-width: 0px; vertical-stretch: 0;
+    padding: 0px; spacing: 10px;
 
     private property <length> overflow-width: max(0px, cards.min-width - root.width);
     private property <length> offset: 0px;

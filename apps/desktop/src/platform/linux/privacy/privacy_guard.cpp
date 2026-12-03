@@ -57,6 +57,8 @@ struct Output {
   unsigned width = 0, height = 0;
   Rotation rotation = 0;
   std::vector<RROutput> connectors;
+  int root_width = 0, root_height = 0, width_mm = 0, height_mm = 0;
+  bool detached = false;
   Gamma saved{nullptr, XRRFreeGamma};
 
   bool SameLayout(const Output& other) const {
@@ -96,7 +98,8 @@ class NativePrivacy {
     if (display_) XCloseDisplay(display_);
   }
 
-  void Query() {
+  void Query(bool display_off = false) {
+    reply_.display_off = display_off;
     reply_.supported = reply_.input_supported = false;
     std::string error;
     if (!Initialize(error)) {
@@ -105,7 +108,7 @@ class NativePrivacy {
     }
     std::vector<Output> outputs;
     std::vector<Device> devices;
-    if (!ReadOutputs(outputs, true, error) || !ReadDevices(devices, error)) {
+    if (!ReadOutputs(outputs, !display_off, error) || !ReadDevices(devices, error)) {
       SetText(reply_.capability_reason, error);
       return;
     }
@@ -131,7 +134,7 @@ class NativePrivacy {
 
   void SetLocalUnlockAllowed(bool allowed) { allow_local_unlock_ = allowed; }
 
-  void Enable(bool block_input) {
+  void Enable(bool block_input, bool display_off = false) {
     ++reply_.generation;
     reply_.failure[0] = '\0';
     reply_.emergency = false;
@@ -139,32 +142,41 @@ class NativePrivacy {
       Fail("Linux privacy resources are still in use");
       return;
     }
-    Query();
+    display_off_ = display_off;
+    Query(display_off);
     if (!reply_.supported || (block_input && !reply_.input_supported)) {
       Fail(reply_.capability_reason);
       return;
     }
     std::string error;
     keys_.clear();
-    if (!Acquire(error) || !ReadOutputs(outputs_, true, error) ||
+    if (!Acquire(error) || !ReadOutputs(outputs_, !display_off_, error) ||
         !ReadDevices(devices_, error) || !ProtectInput(block_input, error)) {
       Fail(error);
       return;
     }
-    // No display ramp is changed until every original ramp has been saved.
-    // Gamma is applied at scanout, after XGetImage/DRM framebuffer capture.
-    // There is deliberately no cover window to contaminate remote frames.
-    x_error = 0;
-    for (const auto& output : outputs_) {
-      Gamma black(XRRAllocGamma(output.saved->size), XRRFreeGamma);
-      if (!black) {
-        Fail("Cannot allocate Linux privacy display ramp");
+    if (display_off_) {
+      const auto selection = XInternAtom(display_, "_CROSSDESK_DISPLAY_OFF", False);
+      XSetSelectionOwner(display_, selection, owner_, CurrentTime);
+      if (XGetSelectionOwner(display_, selection) != owner_) {
+        Fail("Cannot claim X11 display isolation");
         return;
       }
-      std::fill_n(black->red, black->size, 0);
-      std::fill_n(black->green, black->size, 0);
-      std::fill_n(black->blue, black->size, 0);
-      XRRSetCrtcGamma(display_, output.crtc, black.get());
+    }
+    // With all CRTCs detached, the X11 root framebuffer remains available
+    // in the same session, including its existing application windows.
+    x_error = 0;
+    for (auto& output : outputs_) {
+      if (display_off_) {
+        if (!ConfigureOutput(output, false)) {
+          Fail("Cannot disable an X11 display output");
+          return;
+        }
+        output.detached = true;
+      } else if (!Blank(output.crtc, output.saved->size)) {
+        Fail("Cannot blank Linux display");
+        return;
+      }
     }
     for (int i = 0; i < ScreenCount(display_); ++i) {
       XFixesHideCursor(display_, RootWindow(display_, i));
@@ -208,8 +220,15 @@ class NativePrivacy {
       const bool exists =
           std::find(resources->crtcs, resources->crtcs + resources->ncrtc,
                     it->crtc) != resources->crtcs + resources->ncrtc;
+      if (exists && it->detached && !ConfigureOutput(*it, true)) {
+        ++it;
+        continue;
+      }
       if (exists && it->saved) {
-        XRRSetCrtcGamma(display_, it->crtc, it->saved.get());
+        if (!RestoreRamp(*it)) {
+          ++it;
+          continue;
+        }
         XSync(display_, False);
         if (x_error) {
           ++it;
@@ -234,9 +253,15 @@ class NativePrivacy {
 
   void Poll() {
     if (!display_) return;
+    bool display_event = false;
     while (XPending(display_)) {
       XEvent event{};
       XNextEvent(display_, &event);
+      if (event.type == randr_event_base_ + RRScreenChangeNotify ||
+          event.type == randr_event_base_ + RRNotify) {
+        display_event = true;
+        continue;
+      }
       if (event.type != GenericEvent || event.xcookie.extension != xi_opcode_ ||
           !XGetEventData(display_, &event.xcookie))
         continue;
@@ -254,8 +279,8 @@ class NativePrivacy {
       XFreeEventData(display_, &event.xcookie);
     }
     if (reply_.active &&
-        Clock::now() - checked_ >= std::chrono::milliseconds(100))
-      Check();
+        (display_event || Clock::now() - checked_ >= std::chrono::milliseconds(100)))
+      Check(display_event);
     if (!reply_.active && !reply_.recovered) Recover();
   }
 
@@ -292,7 +317,7 @@ class NativePrivacy {
       error = "XWayland cannot protect native Wayland displays";
       return false;
     }
-    if (!XRRQueryExtension(display_, &event, &code) ||
+    if (!XRRQueryExtension(display_, &randr_event_base_, &code) ||
         !XRRQueryVersion(display_, &major, &minor) || major < 1 ||
         (major == 1 && minor < 3)) {
       error = "Linux privacy screen requires RandR 1.3 display gamma control";
@@ -325,8 +350,12 @@ class NativePrivacy {
     XISetMask(bits.data(), XI_RawKeyRelease);
     XIEventMask mask{XIAllDevices, static_cast<int>(bits.size()), bits.data()};
     x_error = 0;
-    for (int i = 0; i < ScreenCount(display_); ++i)
-      XISelectEvents(display_, RootWindow(display_, i), &mask, 1);
+    for (int i = 0; i < ScreenCount(display_); ++i) {
+      const auto root = RootWindow(display_, i);
+      XISelectEvents(display_, root, &mask, 1);
+      XRRSelectInput(display_, root, RRScreenChangeNotifyMask |
+                     RRCrtcChangeNotifyMask | RROutputChangeNotifyMask);
+    }
     XSync(display_, False);
     if (x_error) {
       error = "Cannot monitor the local privacy recovery shortcut";
@@ -334,6 +363,81 @@ class NativePrivacy {
     }
     initialized_ = true;
     return true;
+  }
+
+  bool SaveRamp(Output& output, std::string& error) {
+    output.saved.reset(XRRGetCrtcGamma(display_, output.crtc));
+    if (output.saved && output.saved->size > 0 && !IsBlack(output.saved.get())) return true;
+    error = "Display gamma control is unavailable or the display is already blank";
+    return false;
+  }
+
+  bool Blank(RRCrtc crtc, int size) {
+    if (size <= 0) return false;
+    Gamma black(XRRAllocGamma(size), XRRFreeGamma);
+    if (!black) return false;
+    std::fill_n(black->red, size, 0);
+    std::fill_n(black->green, size, 0);
+    std::fill_n(black->blue, size, 0);
+    XRRSetCrtcGamma(display_, crtc, black.get());
+    return true;
+  }
+
+  bool RestoreRamp(const Output& output) {
+    const int size = XRRGetCrtcGammaSize(display_, output.crtc);
+    if (size <= 0) return false;
+    if (size == output.saved->size) {
+      XRRSetCrtcGamma(display_, output.crtc, output.saved.get());
+      return true;
+    }
+    // A mode change can change the hardware LUT size. Preserve the saved
+    // channel curves, including their endpoints, in the new table.
+    Gamma scaled(XRRAllocGamma(size), XRRFreeGamma);
+    if (!scaled) return false;
+    for (int i = 0; i < size; ++i) {
+      const double position = double(i) * (output.saved->size - 1) / std::max(1, size - 1);
+      const int lo = static_cast<int>(position), hi = std::min(lo + 1, output.saved->size - 1);
+      const auto sample = [&](const unsigned short* channel) {
+        return static_cast<unsigned short>(channel[lo] + (position - lo) * (channel[hi] - channel[lo]));
+      };
+      scaled->red[i] = sample(output.saved->red);
+      scaled->green[i] = sample(output.saved->green);
+      scaled->blue[i] = sample(output.saved->blue);
+    }
+    XRRSetCrtcGamma(display_, output.crtc, scaled.get());
+    return true;
+  }
+
+  bool ConfigureOutput(const Output& output, bool restore) {
+    Resources resources(XRRGetScreenResources(display_, output.root), XRRFreeScreenResources);
+    if (!resources) return false;
+    std::vector<RROutput> connectors;
+    if (restore) {
+      for (const auto id : output.connectors) {
+        if (std::find(resources->outputs, resources->outputs + resources->noutput, id) ==
+            resources->outputs + resources->noutput) continue;
+        std::unique_ptr<XRROutputInfo, decltype(&XRRFreeOutputInfo)> info(
+            XRRGetOutputInfo(display_, resources.get(), id), XRRFreeOutputInfo);
+        if (!info) return false;
+        if (info->connection != RR_Disconnected) connectors.push_back(id);
+      }
+      if (connectors.empty()) return true;  // The monitor was physically removed.
+      XWindowAttributes root{};
+      if (!XGetWindowAttributes(display_, output.root, &root)) return false;
+      if (root.width < output.x + static_cast<int>(output.width) ||
+          root.height < output.y + static_cast<int>(output.height)) {
+        XRRSetScreenSize(display_, output.root, std::max(root.width, output.root_width),
+                         std::max(root.height, output.root_height), output.width_mm, output.height_mm);
+        XSync(display_, False);
+        if (x_error) return false;
+        resources.reset(XRRGetScreenResources(display_, output.root));
+        if (!resources) return false;
+      }
+    }
+    return XRRSetCrtcConfig(display_, resources.get(), output.crtc, CurrentTime,
+                            restore ? output.x : 0, restore ? output.y : 0,
+                            restore ? output.mode : None, restore ? output.rotation : RR_Rotate_0,
+                            connectors.data(), static_cast<int>(connectors.size())) == Success;
   }
 
   bool ReadOutputs(std::vector<Output>& outputs, bool save,
@@ -359,6 +463,17 @@ class NativePrivacy {
         if (!info->mode || !info->noutput) continue;
         Output output;
         output.root = root;
+        if (display_off_) {
+          XWindowAttributes bounds{};
+          if (!XGetWindowAttributes(display_, root, &bounds)) {
+            error = "Cannot read X11 framebuffer dimensions";
+            return false;
+          }
+          output.root_width = bounds.width;
+          output.root_height = bounds.height;
+          output.width_mm = std::max(1, DisplayWidthMM(display_, screen));
+          output.height_mm = std::max(1, DisplayHeightMM(display_, screen));
+        }
         output.crtc = resources->crtcs[i];
         output.mode = info->mode;
         output.x = info->x;
@@ -368,21 +483,12 @@ class NativePrivacy {
         output.rotation = info->rotation;
         output.connectors.assign(info->outputs, info->outputs + info->noutput);
         std::sort(output.connectors.begin(), output.connectors.end());
-        if (save) {
-          output.saved.reset(XRRGetCrtcGamma(display_, output.crtc));
-          if (!output.saved || output.saved->size <= 0 ||
-              IsBlack(output.saved.get())) {
-            error =
-                "Display gamma control is unavailable or the display is "
-                "already blank";
-            return false;
-          }
-        }
+        if (save && !SaveRamp(output, error)) return false;
         outputs.push_back(std::move(output));
       }
     }
     XSync(display_, False);
-    if (x_error || outputs.empty()) {
+    if (x_error || (save && outputs.empty())) {
       error = "No controllable Linux display outputs";
       return false;
     }
@@ -579,7 +685,7 @@ class NativePrivacy {
     }
   }
 
-  void Check() {
+  void Check(bool display_event = false) {
     checked_ = Clock::now();
     std::string error;
     std::vector<Output> current;
@@ -588,19 +694,50 @@ class NativePrivacy {
       Fail(error);
       return;
     }
-    if (current.size() != outputs_.size() ||
-        !std::equal(
-            current.begin(), current.end(), outputs_.begin(),
-            [](const auto& a, const auto& b) { return a.SameLayout(b); })) {
-      Fail("Display topology changed; Linux privacy has been turned off");
-      return;
-    }
     if (devices != devices_) {
       Fail("Local input devices changed; Linux privacy has been turned off");
       return;
     }
+    if (display_off_) {
+      if (!current.empty() || XGetSelectionOwner(display_, selection_) != owner_)
+        Fail("X11 physical display isolation was lost");
+      return;
+    }
     x_error = 0;
+    const auto active_before = std::count_if(outputs_.begin(), outputs_.end(),
+        [](const Output& old) { return old.mode != None; });
+    const bool layout_changed = display_event || static_cast<size_t>(active_before) != current.size() ||
+        std::any_of(current.begin(), current.end(), [&](const Output& output) {
+          return std::none_of(outputs_.begin(), outputs_.end(),
+                              [&](const Output& old) { return old.SameLayout(output); });
+        });
+    // A modeset can reset the LUT on other CRTCs as well. Reapply every
+    // active ramp, retaining originals even while a CRTC is disconnected.
+    if (layout_changed) {
+      for (auto& old : outputs_) old.mode = None;
+      for (auto& output : current) {
+        const auto crtc = output.crtc;
+        auto old = std::find_if(outputs_.begin(), outputs_.end(), [&](const Output& saved) {
+          return saved.crtc == crtc && saved.root == output.root;
+        });
+        if (old == outputs_.end()) {
+          if (!SaveRamp(output, error)) {
+            Fail(error);
+            return;
+          }
+          outputs_.push_back(std::move(output));
+        } else {
+          output.saved = std::move(old->saved);
+          *old = std::move(output);
+        }
+        if (!Blank(crtc, XRRGetCrtcGammaSize(display_, crtc))) {
+          Fail("Cannot protect a changed Linux display");
+          return;
+        }
+      }
+    }
     for (const auto& output : outputs_) {
+      if (!output.mode) continue;
       Gamma ramp(XRRGetCrtcGamma(display_, output.crtc), XRRFreeGamma);
       if (!IsBlack(ramp.get())) {
         Fail(
@@ -615,9 +752,11 @@ class NativePrivacy {
   }
 
   Display* display_ = nullptr;
+  bool display_off_ = false;
   bool initialized_ = false;
   bool blocking_ = false;
   int xi_opcode_ = 0;
+  int randr_event_base_ = 0;
   Atom xtest_property_ = None, selection_ = None;
   Window owner_ = 0;
   std::vector<Output> outputs_;
@@ -668,13 +807,18 @@ int RunLinuxPrivacyGuard() {
       heartbeat = Clock::now();
       switch (command) {
         case LinuxPrivacyCommand::query:
-          if (!privacy.Reply().active) privacy.Query();
+        case LinuxPrivacyCommand::query_display_off:
+          if (!privacy.Reply().active) privacy.Query(command == LinuxPrivacyCommand::query_display_off);
           break;
         case LinuxPrivacyCommand::enable:
           privacy.Enable(false);
           break;
         case LinuxPrivacyCommand::enable_blocking:
           privacy.Enable(true);
+          break;
+        case LinuxPrivacyCommand::disable_outputs:
+        case LinuxPrivacyCommand::disable_outputs_blocking:
+          privacy.Enable(command == LinuxPrivacyCommand::disable_outputs_blocking, true);
           break;
         case LinuxPrivacyCommand::recover:
           privacy.Recover();

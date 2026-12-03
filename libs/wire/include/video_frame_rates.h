@@ -1,3 +1,9 @@
+/*
+ * @Author: DI JUNKUN
+ * @Date: 2026-11-30
+ * Copyright (c) 2026 by DI JUNKUN, All Rights Reserved.
+ */
+
 #ifndef _VIDEO_FRAME_RATES_H_
 #define _VIDEO_FRAME_RATES_H_
 

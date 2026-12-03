@@ -52,8 +52,12 @@ export global StreamStrings {
     in-out property <string> remote-update: "Update the remote device to the latest version for improved features and performance.";
     in-out property <string> remote-update-dismiss: "Got it";
     in-out property <string> settings: "Settings";
+    in-out property <string> game-mode: "Game mode";
+    in-out property <string> exit-game-mode: "Exit game mode";
+    in-out property <string> game-mode-exit-hint: "Press Esc to exit game mode";
     in-out property <string> mouse-sensitivity: "Pointer sensitivity";
     in-out property <string> wheel-sensitivity: "Scroll sensitivity";
+    in-out property <string> swap-macos-ctrl-cmd: "Swap Ctrl and Command";
     in-out property <string> remote-resolution: "Resolution";
     in-out property <string> video-settings-unavailable: "The remote device does not support live video settings";
     in-out property <string> video-quality: "Video quality";
@@ -74,9 +78,13 @@ export global StreamStrings {
     in-out property <string> privacy-unlock-lock: "Lock";
     in-out property <string> privacy-enable: "Enable privacy screen";
     in-out property <string> privacy-disable: "Turn privacy off / recover";
-    in-out property <string> control-mouse: "Control Mouse";
-    in-out property <string> release-mouse: "Release Mouse";
+    in-out property <string> view-only: "View only";
+    in-out property <string> enable-view-only: "Turn on view-only mode";
+    in-out property <string> resume-control: "Resume control";
     in-out property <string> audio: "Play audio";
+    in-out property <string> clipboard-enable: "Turn on clipboard sync for this device";
+    in-out property <string> clipboard-disable: "Turn off clipboard sync";
+    in-out property <string> clipboard-global-off: "Turn on clipboard sync in Settings first";
     in-out property <string> mute: "Mute";
     in-out property <string> select-file: "Select File to Send";
     in-out property <string> show-stats: "Show network status";
@@ -93,6 +101,9 @@ export global StreamStrings {
     in-out property <string> stats-in: "In";
     in-out property <string> stats-out: "Out";
     in-out property <string> stats-loss-rate: "Loss Rate";
+    in-out property <string> display-fps-label: "Display FPS";
+    in-out property <string> decode-fps-label: "Decode FPS";
+    in-out property <string> target-fps-label: "Target FPS";
     in-out property <string> stats-resolution: "Res";
     in-out property <string> stats-video-latency: "Video latency";
     in-out property <string> stats-connection-latency: "Connection RTT";
@@ -459,6 +470,16 @@ export component StreamWindow inherits Window {
     in property <string> status-text: "";
     in property <string> receiving-text: "";
     in property <string> service-warning: "";
+    private property <string> drop-error;
+    public function show-drop-error(message: string) {
+        root.drop-error = message;
+        drop-error-timer.restart();
+    }
+    drop-error-timer := Timer {
+        running: root.drop-error != "";
+        interval: 5s;
+        triggered => { root.drop-error = ""; }
+    }
     private property <bool> service-warning-expired: false;
     changed service-warning => {
         if root.service-warning == "" { root.service-warning-expired = false; }
@@ -473,6 +494,12 @@ export component StreamWindow inherits Window {
     in property <[string]> displays;
     in-out property <int> selected-display: 0;
     in property <bool> mouse-control-enabled: true;
+    in property <bool> game-mouse-available;
+    in property <bool> game-mouse-active;
+    in property <bool> game-mode-enabled;
+    callback toggle-game-mode;
+    callback capture-game-mouse(length, length);
+    in property <bool> view-only;
     in property <bool> privacy-visible: true;
     in property <bool> privacy-can-toggle: false;
     in property <bool> privacy-active: false;
@@ -482,10 +509,33 @@ export component StreamWindow inherits Window {
     // Numeric values mirror crossdesk::RemoteCursorShape and Slint's MouseCursor.
     in property <bool> remote-cursor-active: false;
     in property <int> remote-cursor-shape: 0;
+    in property <length> game-cursor-x: -1px;
+    in property <length> game-cursor-y;
     in property <bool> audio-enabled: true;
+    in property <bool> microphone-visible;
+    in property <bool> microphone-active;
+    in property <bool> microphone-pending;
+    in property <bool> microphone-error;
+    in property <string> microphone-tooltip;
+    in property <bool> microphone-setup-needed;
+    changed microphone-setup-needed => {
+        microphone-hint-timer.running = root.microphone-setup-needed;
+        if root.microphone-setup-needed { microphone-hint-timer.restart(); }
+    }
+    microphone-hint-timer := Timer {
+        running: false;
+        interval: 12s;
+        triggered => { self.running = false; }
+    }
+    private property <string> warning-text: root.drop-error != "" ? root.drop-error
+        : microphone-hint-timer.running ? root.microphone-tooltip
+        : !root.service-warning-expired ? root.service-warning : "";
     in property <bool> video-settings-enabled: false;
     in property <string> video-settings-feedback: "";
     in-out property <int> video-quality-index: 2;
+    in property <bool> high-frame-rate-supported;
+    private property <[string]> standard-frame-rates: ["30 fps", "60 fps"];
+    private property <[string]> all-frame-rates: ["30 fps", "60 fps", "120 fps", "144 fps"];
     in-out property <int> frame-rate-index: 1;
     in property <bool> high-frame-rate-supported: false;
     in-out property <int> adaptation-policy-index: 1;
@@ -494,6 +544,9 @@ export component StreamWindow inherits Window {
     in-out property <float> wheel-sensitivity-percent: 100;
     in property <string> sensitivity-error;
     callback save-input-sensitivity(int, int);
+    in property <bool> swap-macos-ctrl-cmd-visible: false;
+    in-out property <bool> swap-macos-ctrl-cmd: false;
+    callback save-swap-macos-ctrl-cmd(bool);
     function commit-input-sensitivity() {
         root.save-input-sensitivity(round(root.mouse-sensitivity-percent), round(root.wheel-sensitivity-percent));
     }
@@ -507,6 +560,7 @@ export component StreamWindow inherits Window {
     in property <string> follow-feedback;
     callback follow-screen(bool);
     in property <bool> fullscreen-enabled: false;
+    in property <string> fullscreen-shortcut-label;
     in-out property <bool> fullscreen-transitioning: false;
     pure callback fullscreen-video-inset(length, length) -> length;
     // Release the controls if a Space transition ends without a completion event.
@@ -518,6 +572,8 @@ export component StreamWindow inherits Window {
     in property <bool> stats-visible: false;
     in property <[NetworkStatsRow]> stats-rows;
     in property <string> stats-fps: "0";
+    in property <string> stats-decode-fps: "—";
+    in property <string> stats-target-fps: "—";
     in property <string> stats-resolution: "";
     in property <string> reconnect-status: "";
     in property <int> reconnect-attempts: 0;
@@ -541,10 +597,13 @@ export component StreamWindow inherits Window {
     callback toggle-mouse-control;
     callback toggle-privacy;
     callback toggle-audio;
+    in property <bool> clipboard-globally-enabled: true;
+    in property <bool> clipboard-enabled: true;
+    in property <string> clipboard-save-error;
+    callback toggle-clipboard;
+    callback toggle-microphone;
     callback select-file;
     callback close-file-transfer;
-    pure callback can-drop-file(data-transfer) -> bool;
-    callback file-dropped(data-transfer);
     callback toggle-stats;
     callback toggle-fullscreen;
     callback disconnect;
@@ -553,6 +612,7 @@ export component StreamWindow inherits Window {
     callback toggle-maximize-stream-window;
     callback close-stream-window;
     callback pointer-input(PointerEventButton, PointerEventKind, length, length);
+    out property <bool> pointer-shift;
     callback scroll-input(length, length, length, length);
     callback key-input(string, bool, bool, bool, bool, bool);
     callback keyboard-focus-changed(bool);
@@ -983,7 +1043,7 @@ export component StreamWindow inherits Window {
 
     function cancel-remote-pointer() {
         if root.remote-pointer-active {
-            root.reset-input-state();
+            root.reset-pressed-input();
             root.pointer-input(PointerEventButton.other, PointerEventKind.cancel,
                 pointer.mouse-x, pointer.mouse-y);
         }
@@ -995,7 +1055,7 @@ export component StreamWindow inherits Window {
             : button == PointerEventButton.middle ? root.remote-middle-down : false;
     }
 
-    function set-remote-button(button: PointerEventButton, down: bool) {
+    public function set-remote-button(button: PointerEventButton, down: bool) {
         if button == PointerEventButton.left { root.remote-left-down = down; }
         if button == PointerEventButton.right { root.remote-right-down = down; }
         if button == PointerEventButton.middle { root.remote-middle-down = down; }
@@ -1039,8 +1099,12 @@ export component StreamWindow inherits Window {
         return true;
     }
 
+    pure function inside-video-surface(x: length, y: length) -> bool {
+        return x >= 0px && x < video.width && y >= 0px && y < video.height;
+    }
+
     function route-remote-pointer(button: PointerEventButton, kind: PointerEventKind,
-        x: length, y: length) {
+        x: length, y: length, shift: bool) {
         // Releases and cancellation must not be gated on hit testing. A local
         // popup removing itself on click cannot manufacture a remote release.
         if kind == PointerEventKind.cancel {
@@ -1049,16 +1113,31 @@ export component StreamWindow inherits Window {
             if root.remote-button-down(button) {
                 root.set-remote-button(button, false);
                 root.pointer-input(button, kind, x, y);
-                if !root.remote-pointer-active { root.hand-off-control-pointer(x, y, true); }
+                if !root.remote-pointer-active && root.inside-video-surface(x, y) {
+                    root.hand-off-control-pointer(x, y, true);
+                }
             }
         } else if root.window-active && root.mouse-control-enabled && !root.modal-visible {
+            // A captured drag can deliver positions outside the window. Keep
+            // the button owner and the last remote point until its release.
+            if !root.inside-video-surface(x, y) {
+                root.clear-control-handoff();
+                RemoteCursor.reset();
+                return;
+            }
             let remote-target = root.remote-pointer-active
                 || (!root.control-menu-open && !root.is-local-control-area(x, y));
+            if root.game-mode-enabled && remote-target {
+                // Keep the toolbar usable until the pointer enters the game.
+                if !root.game-mouse-active { root.capture-game-mouse(x, y); }
+                return;
+            }
             if kind == PointerEventKind.down && remote-target
                 && button != PointerEventButton.other && !root.awaiting-control-hover {
                 root.native-approach-distance = -1px;
                 let already-grabbed = root.remote-pointer-active;
                 input-focus.focus();
+                root.pointer-shift = shift;
                 root.set-remote-button(button, true);
                 root.pointer-input(button, kind, x, y);
                 if !already-grabbed && root.hand-off-control-pointer(x, y, false) {
@@ -1073,10 +1152,11 @@ export component StreamWindow inherits Window {
         }
     }
 
-    function route-remote-scroll(dx: length, dy: length, x: length, y: length) {
-        if root.window-active && root.mouse-control-enabled && !root.control-menu-open && !root.awaiting-control-hover
-            && !root.is-local-control-area(x, y) {
+    function route-remote-scroll(dx: length, dy: length, x: length, y: length, shift: bool) {
+        if !root.game-mode-enabled && root.window-active && root.mouse-control-enabled && !root.control-menu-open && !root.awaiting-control-hover
+            && root.inside-video-surface(x, y) && !root.is-local-control-area(x, y) {
             root.native-approach-distance = -1px;
+            root.pointer-shift = shift;
             root.scroll-input(dx, dy, x, y);
             if !root.remote-pointer-active { root.hand-off-control-pointer(x, y, false); }
         }
@@ -1498,10 +1578,10 @@ export component StreamWindow inherits Window {
                         : root.remote-cursor-active ? RemoteCursor.shape(root.remote-cursor-shape)
                         : MouseCursor.default;
                     pointer-event(event) => {
-                        root.route-remote-pointer(event.button, event.kind, self.mouse-x, self.mouse-y);
+                        root.route-remote-pointer(event.button, event.kind, self.mouse-x, self.mouse-y, event.modifiers.shift);
                     }
                     scroll-event(event) => {
-                        root.route-remote-scroll(event.delta-x, event.delta-y, self.mouse-x, self.mouse-y);
+                        root.route-remote-scroll(event.delta-x, event.delta-y, self.mouse-x, self.mouse-y, event.modifiers.shift);
                         accept
                     }
                 }
@@ -1609,6 +1689,11 @@ export component StreamWindow inherits Window {
                                 }
                             }
                         }
+                if root.game-mouse-active && root.game-cursor-x >= 0px && !root.modal-visible: AdjustedPointer {
+                    z: 16; x: root.game-cursor-x; y: root.game-cursor-y;
+                    visible: true; shape: root.remote-cursor-shape;
+                }
+
                     }
                 }
 
@@ -1649,6 +1734,21 @@ export component StreamWindow inherits Window {
                     z: 13;
                     mouse-cursor: default;
                     scroll-event(event) => { accept }
+                }
+
+                if root.game-mode-enabled && !root.modal-visible: Floating {
+                    x: (parent.width - self.width) / 2;
+                    y: clamp(parent.height * 0.14, 64px, 112px);
+                    width: min(420px, parent.width - 32px);
+                    height: 44px;
+                    level: 2;
+                    z: 11;
+                    Text {
+                        x: 16px; y: 0px; width: parent.width - 32px; height: parent.height;
+                        text: StreamStrings.game-mode-exit-hint;
+                        color: white; font-size: 15px;
+                        horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+                    }
                 }
 
                 // Transient notice: one toast at the bottom centre, on a
@@ -1894,6 +1994,26 @@ export component StreamWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+
+        if root.game-mouse-active && !root.modal-visible: TouchArea {
+            width: parent.width;
+            height: parent.height;
+            z: 201;
+            mouse-cursor: none;
+            // Motion comes from the native device. Only edges and wheel use
+            // this surface, including when the confined pointer crosses the toolbar.
+            pointer-event(event) => {
+                if event.kind != PointerEventKind.move {
+                    root.pointer-shift = event.modifiers.shift;
+                    root.pointer-input(event.button, event.kind, 0px, 0px);
+                }
+            }
+            scroll-event(event) => {
+                root.pointer-shift = event.modifiers.shift;
+                root.scroll-input(event.delta-x, event.delta-y, 0px, 0px);
+                accept
             }
         }
 

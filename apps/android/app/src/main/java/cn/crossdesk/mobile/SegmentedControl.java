@@ -8,7 +8,9 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -24,30 +26,12 @@ final class SegmentedControl extends LinearLayout {
     private final IntConsumer changed;
     private int selected;
     private ValueAnimator animator;
-    private float dragStartX;
-    private boolean draggingSelection;
-
-    @Override public boolean onInterceptTouchEvent(android.view.MotionEvent event){
-        if(!remoteTrack)return super.onInterceptTouchEvent(event);
-        if(event.getActionMasked()==android.view.MotionEvent.ACTION_DOWN){dragStartX=event.getX();draggingSelection=false;}
-        if(event.getActionMasked()==android.view.MotionEvent.ACTION_MOVE&&Math.abs(event.getX()-dragStartX)>android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop()){
-            draggingSelection=true;getParent().requestDisallowInterceptTouchEvent(true);return true;
-        }
-        return false;
-    }
-    @Override public boolean onTouchEvent(android.view.MotionEvent event){
-        if(!remoteTrack||!draggingSelection)return super.onTouchEvent(event);
-        int action=event.getActionMasked();
-        if(action==android.view.MotionEvent.ACTION_MOVE||action==android.view.MotionEvent.ACTION_UP){
-            int index=Math.max(0,Math.min(getChildCount()-1,(int)((event.getX()-getPaddingLeft())*getChildCount()/Math.max(1,getWidth()-getPaddingLeft()-getPaddingRight()))));
-            if(getChildAt(index).isEnabled())select(index);
-        }
-        if(action==android.view.MotionEvent.ACTION_UP||action==android.view.MotionEvent.ACTION_CANCEL){draggingSelection=false;getParent().requestDisallowInterceptTouchEvent(false);}
-        return true;
-    }
+    private int slideThreshold, selectionBeforeSlide;
+    private float dragStartX, dragStartY;
+    private boolean dragging;
 
     SegmentedControl(MobileUi ui,String[] titles,int selection,boolean enabled,IntConsumer changed){
-        super(ui.context);this.changed=changed;selected=Math.max(0,Math.min(titles.length-1,selection));
+        super(ui.context);this.changed=changed;selected=Math.max(-1,Math.min(titles.length-1,selection));
         int inset=ui.dp(MobileUi.SEGMENT_INSET),height=ui.dp(MobileUi.SEGMENT_HEIGHT)-inset*2;
         radius=height/2f;
         setGravity(Gravity.CENTER_VERTICAL);setPadding(inset,inset,inset,inset);setBackground(ui.background(MobileUi.SUNKEN,MobileUi.SEGMENT_HEIGHT/2));paint.setColor(MobileUi.CARD);
@@ -64,7 +48,63 @@ final class SegmentedControl extends LinearLayout {
         for(int i=0;i<getChildCount();i++){TextView label=(TextView)getChildAt(i);label.setBackground(null);label.setTextColor(0xFFF7F7FA);label.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.NORMAL);}
         invalidate();
     }
-    private RectF selectedBounds(){View choice=getChildAt(selected);return new RectF(choice.getLeft(),choice.getTop(),choice.getRight(),choice.getBottom());}
+    private RectF selectedBounds(){if(selected<0)return new RectF();View choice=getChildAt(selected);return new RectF(choice.getLeft(),choice.getTop(),choice.getRight(),choice.getBottom());}
+    void enableSliding() {
+        slideThreshold = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+    }
+
+    // Horizontal drags select across segments; vertical drags keep scrolling to ancestors.
+    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (remoteTrack || slideThreshold > 0) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    dragStartX = event.getX();
+                    dragStartY = event.getY();
+                    dragging = false;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    float dx = Math.abs(event.getX() - dragStartX);
+                    int slop = slideThreshold > 0 ? slideThreshold
+                        : ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    if (dx > slop && (remoteTrack || dx > Math.abs(event.getY() - dragStartY))) {
+                        dragging = true;
+                        selectionBeforeSlide = selected;
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                        return true;
+                    }
+                    break;
+            }
+        }
+        return super.onInterceptTouchEvent(event);
+    }
+
+    // Each segment handles its own clicks and accessibility actions. The parent only handles slides.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (!dragging) return super.onTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_CANCEL) {
+            setSelection(selectionBeforeSlide);
+            dragging = false;
+            getParent().requestDisallowInterceptTouchEvent(false);
+        } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+            float x = Math.max(getPaddingLeft(), Math.min(getWidth() - getPaddingRight() - 1, event.getX()));
+            for (int i = 0; i < getChildCount(); ++i) {
+                View item = getChildAt(i);
+                if (item.isEnabled() && x >= item.getLeft() && x < item.getRight()) {
+                    setSelection(i);
+                    break;
+                }
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                dragging = false;
+                getParent().requestDisallowInterceptTouchEvent(false);
+                if (selected != selectionBeforeSlide) changed.accept(selected);
+            }
+        }
+        return true;
+    }
+
     private void select(int index){
         if(index==selected)return;
         setSelection(index);changed.accept(index);
@@ -74,7 +114,7 @@ final class SegmentedControl extends LinearLayout {
         if(index==selected)return;
         selected=index;for(int i=0;i<getChildCount();i++)getChildAt(i).setSelected(i==selected);
         cancelAnimation();destination.set(selectedBounds());
-        if(!isAttachedToWindow()||!isLaidOut()||highlight.isEmpty()||!ValueAnimator.areAnimatorsEnabled()){
+        if(destination.isEmpty()||!isAttachedToWindow()||!isLaidOut()||highlight.isEmpty()||!ValueAnimator.areAnimatorsEnabled()){
             highlight.set(destination);invalidate();
         }else{
             // Restart from the displayed position, including when the user reverses mid-animation.

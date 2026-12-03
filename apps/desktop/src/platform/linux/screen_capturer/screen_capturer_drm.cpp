@@ -86,8 +86,7 @@ int ScreenCapturerDrm::Init(const int fps, cb_desktop_data cb) {
   consecutive_failures_ = 0;
   display_info_list_.clear();
   outputs_.clear();
-  y_plane_.clear();
-  uv_plane_.clear();
+  nv12_.clear();
 
   if (!DiscoverOutputs()) {
     LOG_ERROR("DRM screen capturer could not find active outputs");
@@ -104,8 +103,7 @@ int ScreenCapturerDrm::Destroy() {
   callback_ = nullptr;
   display_info_list_.clear();
   outputs_.clear();
-  y_plane_.clear();
-  uv_plane_.clear();
+  nv12_.clear();
   CloseDevices();
   return 0;
 }
@@ -180,7 +178,19 @@ std::vector<DisplayInfo> ScreenCapturerDrm::GetDisplayInfoList() {
   return display_info_list_;
 }
 
-bool ScreenCapturerDrm::DiscoverOutputs() {
+bool ScreenCapturerDrm::RefreshIdleOutputs(
+    const std::function<bool(const std::vector<DisplayInfo>&)>& accept) {
+  if (running_) return false;
+  ScreenCapturerDrm snapshot;
+  if (!snapshot.DiscoverOutputs(true) || !accept(snapshot.display_info_list_)) return false;
+  devices_.swap(snapshot.devices_);
+  outputs_.swap(snapshot.outputs_);
+  display_info_list_.swap(snapshot.display_info_list_);
+  monitor_index_ = initial_monitor_index_ = 0;
+  return true;
+}
+
+bool ScreenCapturerDrm::DiscoverOutputs(bool idle) {
   for (int card_index = 0; card_index < kMaxDrmCards; ++card_index) {
     const std::string card_path = "/dev/dri/card" + std::to_string(card_index);
     const int fd = open(card_path.c_str(), O_RDWR | O_CLOEXEC);
@@ -203,7 +213,8 @@ bool ScreenCapturerDrm::DiscoverOutputs() {
 
     for (int i = 0; i < resources->count_connectors; ++i) {
       drmModeConnector* connector =
-          drmModeGetConnector(fd, resources->connectors[i]);
+          idle ? drmModeGetConnectorCurrent(fd, resources->connectors[i])
+               : drmModeGetConnector(fd, resources->connectors[i]);
       if (!connector) {
         continue;
       }
@@ -270,8 +281,10 @@ bool ScreenCapturerDrm::DiscoverOutputs() {
           DisplayInfo(output.name, output.left, output.top,
                       output.left + output.width, output.top + output.height));
 
-      LOG_INFO("DRM output found: {} on {}, {}x{} @ ({}, {})", output.name,
-               card_path, output.width, output.height, output.left, output.top);
+      if (!idle) {
+        LOG_INFO("DRM output found: {} on {}, {}x{} @ ({}, {})", output.name,
+                 card_path, output.width, output.height, output.left, output.top);
+      }
 
       drmModeFreeCrtc(crtc);
       drmModeFreeConnector(connector);
@@ -289,7 +302,7 @@ bool ScreenCapturerDrm::DiscoverOutputs() {
     return false;
   }
 
-  LOG_INFO("DRM screen capturer discovered {} output(s)", outputs_.size());
+  if (!idle) LOG_INFO("DRM screen capturer discovered {} output(s)", outputs_.size());
   return true;
 }
 
@@ -305,8 +318,7 @@ void ScreenCapturerDrm::CloseDevices() {
 
 void ScreenCapturerDrm::CaptureLoop() {
   using clock = std::chrono::steady_clock;
-  const auto frame_interval =
-      std::chrono::milliseconds(std::max(1, 1000 / std::max(1, fps_)));
+  auto deadline = clock::now();
 
   while (running_) {
     const auto frame_start = clock::now();
@@ -326,11 +338,9 @@ void ScreenCapturerDrm::CaptureLoop() {
       }
     }
 
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        clock::now() - frame_start);
-    if (elapsed < frame_interval) {
-      std::this_thread::sleep_for(frame_interval - elapsed);
-    }
+    const auto interval = std::chrono::nanoseconds(1'000'000'000 / fps_.load());
+    deadline = std::max(deadline + interval, frame_start + interval / 2);
+    std::this_thread::sleep_until(deadline);
   }
 }
 
@@ -404,35 +414,21 @@ bool ScreenCapturerDrm::CaptureOutputFrame(const DrmOutput& output,
 
   const size_t y_size =
       static_cast<size_t>(capture_width) * static_cast<size_t>(capture_height);
-  const size_t uv_size = y_size / 2;
-  if (y_plane_.size() != y_size) {
-    y_plane_.resize(y_size);
-  }
-  if (uv_plane_.size() != uv_size) {
-    uv_plane_.resize(uv_size);
-  }
+  nv12_.resize(y_size + y_size / 2);
+  auto* y = nv12_.data();
+  auto* uv = y + y_size;
 
   const int convert_ret =
-      libyuv::ARGBToNV12(mapped_ptr, static_cast<int>(pitch), y_plane_.data(),
-                         capture_width, uv_plane_.data(), capture_width,
-                         capture_width, capture_height);
-
-  if (convert_ret != 0) {
-    UnmapFramebuffer(mapped_ptr, mapped_size, prime_fd);
-    return false;
-  }
-
-  std::vector<uint8_t> nv12;
-  nv12.reserve(y_plane_.size() + uv_plane_.size());
-  nv12.insert(nv12.end(), y_plane_.begin(), y_plane_.end());
-  nv12.insert(nv12.end(), uv_plane_.begin(), uv_plane_.end());
-
-  if (emit_callback && callback_) {
-    callback_(nv12.data(), static_cast<int>(nv12.size()), capture_width,
-              capture_height, output.stream_id.c_str(), nullptr);
-  }
+      libyuv::ARGBToNV12(mapped_ptr, static_cast<int>(pitch), y, capture_width,
+                         uv, capture_width, capture_width, capture_height);
 
   UnmapFramebuffer(mapped_ptr, mapped_size, prime_fd);
+  if (convert_ret != 0) return false;
+
+  if (emit_callback && callback_) {
+    callback_(nv12_.data(), static_cast<int>(nv12_.size()), capture_width,
+              capture_height, output.stream_id.c_str(), nullptr);
+  }
   return true;
 }
 
@@ -506,6 +502,9 @@ ScreenCapturerDrm::ScreenCapturerDrm() {}
 
 ScreenCapturerDrm::~ScreenCapturerDrm() { Destroy(); }
 
+bool ScreenCapturerDrm::RefreshIdleOutputs(
+    const std::function<bool(const std::vector<DisplayInfo>&)>&) { return false; }
+
 int ScreenCapturerDrm::Init([[maybe_unused]] const int fps, cb_desktop_data cb) {
   Destroy();
   callback_ = cb;
@@ -545,7 +544,7 @@ std::vector<DisplayInfo> ScreenCapturerDrm::GetDisplayInfoList() {
   return display_info_list_;
 }
 
-bool ScreenCapturerDrm::DiscoverOutputs() { return false; }
+bool ScreenCapturerDrm::DiscoverOutputs(bool) { return false; }
 
 void ScreenCapturerDrm::CloseDevices() {}
 

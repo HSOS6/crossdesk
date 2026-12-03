@@ -9,7 +9,6 @@
 #include <utility>
 #include <vector>
 
-#include <display_stream_id.h>
 #include "localization.h"
 #include "platform/video_renderer.h"
 #include "rd_log.h"
@@ -21,6 +20,9 @@
 #if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
 #include "runtime/network_recovery_policy.h"
 #endif
+#ifdef _WIN32
+#include "service_host.h"
+#endif
 
 namespace crossdesk {
 
@@ -29,6 +31,62 @@ constexpr auto kPresenceProbeTimeout = std::chrono::seconds(5);
 constexpr auto kPresenceRefreshInterval = std::chrono::seconds(30);
 constexpr auto kPresenceRetryInterval = std::chrono::seconds(1);
 }  // namespace
+
+bool GuiRuntime::IdConnectionsAllowed() const {
+  const bool saved = config_center_->IsIpDirectOnly();
+#ifdef _WIN32
+  if (managed_host_frontend_) return !host_ip_policy_.BlocksIdViewer(saved);
+#endif
+  return !saved;
+}
+
+std::shared_future<void> GuiRuntime::QueueIdPeerClose(MiniRtcPeerPtr* peer,
+    std::shared_ptr<PeerEventHandler> events, std::string transmission_id) {
+  auto destroy = [peer, events = std::move(events), id = std::move(transmission_id),
+                  local = IsLocalPeer(peer)]() mutable {
+    if (events) events->Deactivate();
+    if (!local) MiniRtcLeaveConnection(peer, id.c_str());
+    UnbindLocalPeer(peer);
+    MiniRtcDestroyPeer(&peer);
+  };
+  auto completion = session_cleanup_queue_.PostTask(destroy).share();
+  id_peer_closes_.push_back({std::move(destroy), completion});
+  return completion;
+}
+
+void GuiRuntime::PollIdPeerCloses() {
+  for (auto it = id_peer_closes_.begin(); it != id_peer_closes_.end();) {
+    if (it->completion.valid() &&
+        it->completion.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      try {
+        it->completion.get();
+        it = id_peer_closes_.erase(it);
+        continue;
+      } catch (const std::exception& error) {
+        LOG_ERROR("ID peer teardown failed: {}", error.what());
+        it->completion = {};
+      }
+    }
+    ++it;
+  }
+}
+
+void GuiRuntime::RetryFailedIdPeerCloses() {
+  PollIdPeerCloses();
+  for (auto& close : id_peer_closes_)
+    if (!close.completion.valid())
+      close.completion = session_cleanup_queue_.PostTask(close.destroy).share();
+}
+
+bool GuiRuntime::IdPeerCleanupFailed() const {
+  return std::any_of(id_peer_closes_.begin(), id_peer_closes_.end(),
+      [](const IdPeerClose& close) { return !close.completion.valid(); });
+}
+
+bool GuiRuntime::IdConnectionsStopped() const {
+  return config_center_->IsIpDirectOnly() && (managed_host_frontend_ || !peer_) &&
+         id_peer_closes_.empty();
+}
 
 bool GuiRuntime::HasActiveSession() {
   if (lan_ && !lan_->Quiescent()) return true;
@@ -117,7 +175,7 @@ void GuiRuntime::HandleNetworkChange() {
 #endif
 
 void GuiRuntime::HandleConnectionStatusChange() {
-  if (!signal_connected_ || !peer_) {
+  if (!IdConnectionsAllowed() || !signal_connected_ || !peer_) {
     return;
   }
   const auto now = std::chrono::steady_clock::now();
@@ -226,12 +284,13 @@ void GuiRuntime::HandlePendingPresenceProbe() {
 
   {
     std::lock_guard<std::mutex> lock(pending_presence_probe_mutex_);
-    if (!pending_presence_probe_ || !pending_presence_result_ready_) {
+    if (!pending_presence_probe_ || (!pending_presence_result_ready_ && !DetachedHostFrontend())) {
       return;
     }
 
     has_action = true;
-    should_connect = pending_presence_online_;
+    // A detached frontend can still join with its own viewer peer.
+    should_connect = !pending_presence_result_ready_ || pending_presence_online_;
     remote_id = pending_presence_remote_id_;
     password = pending_presence_password_;
     remember_password = pending_presence_remember_password_;
@@ -295,13 +354,6 @@ void GuiRuntime::HandleServerControllerDisconnected(
     std::lock_guard lock(display_resolution_commands_mutex_);
     initial_display_resolutions_.erase(remote_id);
   }
-#ifdef _WIN32
-  {
-    std::lock_guard touch_lock(touch_transport_mutex_);
-    const auto transport = touch_transport_.find(remote_id);
-    if (transport != touch_transport_.end()) transport->second.closing = true; // Old callbacks cannot recreate the epoch during disconnect.
-  }
-#endif
   // Lock order is automation -> connection. Admission uses the same order;
   // invalidate before restoring leases and keep it locked until connection
   // removal commits, so commands cannot create a replacement epoch in the gap.
@@ -324,6 +376,7 @@ void GuiRuntime::HandleServerControllerDisconnected(
     remote_input_.Disconnect(remote_id);
     devices_.OnControllerConnectionsChanged();
     connection_host_names_.erase(remote_id);
+    controller_history_.erase(remote_id);
     codec_status_controllers_.erase(remote_id);
     privacy_sessions_.Disconnected(remote_id);
     for (const auto& [id, status] : connection_status_) {
@@ -343,10 +396,12 @@ void GuiRuntime::HandleServerControllerDisconnected(
       ++display_resolution_epoch_;
       // Serialize recovery with privacy admission on a concurrent reconnect.
       privacy_.Disconnected();
+      if (managed_host_frontend_) privacy_.CaptureChanged(false);
     }
   }
   automation.unlock();
   clipboard_.ForgetWeb(remote_id);
+  ReleaseIncomingMicrophone(remote_id);
   if (has_connected_controller) {
     remote_client_id_ = remaining_controller_id;
     return;
@@ -378,7 +433,7 @@ void GuiRuntime::HandleScreenLock() {
 int GuiRuntime::RequestSingleDevicePresence(const std::string& remote_id,
                                             const char* password,
                                             bool remember_password, ConnectionIntent intent) {
-  if (!signal_connected_ || !peer_) {
+  if (!IdConnectionsAllowed() || !signal_connected_ || !peer_) {
     return -1;
   }
 
@@ -413,16 +468,58 @@ int GuiRuntime::RequestSingleDevicePresence(const std::string& remote_id,
   return ret;
 }
 
-int GuiRuntime::ForceSignalReconnect() {
+bool GuiRuntime::CanRegisterDevice() {
+  if (!IdConnectionsAllowed() || signal_connected_ || !peer_ ||
+      !config_center_->IsSelfHosted()) return false;
+  {
+    std::lock_guard lock(password_change_mutex_);
+    if (password_change_pending_ || credential_recovery_in_progress_) return false;
+  }
+#ifdef _WIN32
+  if (managed_host_frontend_)
+    return local_host_status_.values.value("identity_rejected", false);
+#endif
+  return peer_events_ && peer_events_->Login().IdentityRejected();
+}
+
+int GuiRuntime::ForceSignalReconnect(bool register_device) {
+  if (!IdConnectionsAllowed()) return -1;
   if (!peer_) {
     LOG_WARN("Signal reconnect requested with no connection peer");
     return -1;
   }
-  return PeerReconnectSignal(peer_);
+  if (register_device && (!CanRegisterDevice() || HasActiveSession())) return -1;
+#ifdef _WIN32
+  if (managed_host_frontend_) {
+    if (local_reconnect_deadline_) return 0;
+    nlohmann::json message{{"op", "reconnect"}, {"request", ++local_reconnect_request_}};
+    if (register_device) {
+      message["op"] = "register_device";
+      message["device"] = std::string(client_id_);
+      message["server"] = config_center_->GetSignalServerHost();
+      message["port"] = config_center_->GetSignalServerPort();
+    }
+    if (!SendLocalHostCommand(std::move(message))) {
+      if (register_device || !local_host_) return -1;
+      // The service can have stopped since GUI startup. Keep one ordinary
+      // retry for the next authenticated pipe and keep SCM calls off the UI.
+      local_reconnect_on_attach_ = true;
+      local_host_->Reconnect();
+      session_cleanup_queue_.PostTask([] { StartCrossDeskService(); });
+    }
+    local_reconnect_deadline_ = GetTickCount64() + 10000;
+    return 0;
+  }
+#endif
+  if (register_device && !peer_events_->Login().RequestRegistration()) return -1;
+  const int result = PeerReconnectSignal(peer_);
+  if (register_device && result != 0) peer_events_->Login().CancelRegistration();
+  return result;
 }
 
 void GuiRuntime::CloseRemoteSession(std::shared_ptr<RemoteSession> props) {
   if (!props) return;
+  if (microphone_target_ == props) StopMicrophone();
   if (props->lan_session_ && !props->lan_session_->closing) {
     if (lan_) lan_->Close(props->lan_session_);
     return;
@@ -483,32 +580,29 @@ void GuiRuntime::CloseRemoteSession(std::shared_ptr<RemoteSession> props) {
     platform = props->recent_platform_;
   }
   const auto queued_at = std::chrono::steady_clock::now();
+  const auto peer_closed = peer && !props->lan_session_
+      ? QueueIdPeerClose(peer, props->peer_events_, props->remote_id_)
+      : std::shared_future<void>{};
   session_cleanup_tasks_[props->remote_id_] = session_cleanup_queue_.PostTask(
-      [props, peer, frame_snapshot, video_width, video_height, platform,
-       thumbnail = thumbnail_, queued_at]() mutable {
-        if (props->peer_events_) props->peer_events_->Deactivate();
-        if (peer && !props->lan_session_) {
-          LOG_INFO("Background leave connection");
-          MiniRtcLeaveConnection(peer, props->remote_id_.c_str());
-          MiniRtcDestroyPeer(&peer);
-        }
+      [props, peer_closed, frame_snapshot, video_width, video_height, platform,
+       thumbnail = props->history_store_, queued_at]() mutable {
+        if (peer_closed.valid()) peer_closed.get();
+        else if (props->peer_events_) props->peer_events_->Deactivate();
         if (thumbnail && props->was_connected_) {
           const char* nv12 = frame_snapshot && !frame_snapshot->empty()
               ? reinterpret_cast<const char*>(frame_snapshot->data()) : nullptr;
           const auto direct = props->lan_session_;
           const Thumbnail::LanTarget target =
               direct ? Thumbnail::LanTarget{direct->target.address,
-                                            direct->target.device_id,
-                                            direct->target.port}
+                                            direct->target.port,
+                                            direct->channel->peer_fingerprint}
                      : Thumbnail::LanTarget{};
-          const auto record_id = direct
-                                     ? Thumbnail::LanRecordId(target.device_id)
-                                     : props->remote_id_;
+          const auto& record_id = props->DeviceRecordId();
           if (thumbnail->SaveToThumbnail(
                   nv12, video_width, video_height, record_id,
                   props->remote_host_name_,
                   props->remember_password_ ? props->remote_password_ : "",
-                  platform, direct ? &target : nullptr) != 0) {
+                  platform, direct ? &target : nullptr, props->history_generation_) != 0) {
             LOG_ERROR("Failed to save recent connection");
           }
         }
@@ -567,6 +661,7 @@ void GuiRuntime::CloseConnectionPeer() {
   {
     std::lock_guard lock(local_host_state_mutex_);
     mirrored_controllers_.clear();
+    detached_mirror_history_.clear();
     local_controller_info_.clear();
     local_host_status_.controllers_dirty = true;
   }
@@ -581,14 +676,7 @@ void GuiRuntime::CloseConnectionPeer() {
   }
   // The same serial queue also owns outstanding controller disconnects, so
   // these finish before the shared peer is destroyed.
-  connection_peer_cleanup_ = session_cleanup_queue_.PostTask(
-      [peer, handler = peer_events_, id = std::string(client_id_)]() mutable {
-        handler->Deactivate();
-        LOG_INFO("Background connection peer cleanup");
-        if (!IsLocalPeer(peer)) MiniRtcLeaveConnection(peer, id.c_str());
-        UnbindLocalPeer(peer);
-        MiniRtcDestroyPeer(&peer);
-      });
+  connection_peer_cleanup_ = QueueIdPeerClose(peer, peer_events_, client_id_);
 }
 
 void GuiRuntime::CloseAllRemoteSessions() {
@@ -609,7 +697,8 @@ void GuiRuntime::CloseAllRemoteSessions() {
 
 void GuiRuntime::HandleSessionCleanup() {
   transfers_.Poll();
-  auto completed = [](std::future<void>& task) {
+  PollIdPeerCloses();
+  auto completed = [](auto& task) {
     if (!task.valid() || task.wait_for(std::chrono::seconds(0)) !=
                              std::future_status::ready) return false;
     try {
@@ -617,6 +706,7 @@ void GuiRuntime::HandleSessionCleanup() {
     } catch (const std::exception& error) {
       LOG_ERROR("Connection cleanup failed: {}", error.what());
     }
+    task = {};
     return true;
   };
   completed(connection_peer_cleanup_);
@@ -656,7 +746,7 @@ void GuiRuntime::HandleSessionCleanup() {
 
 void GuiRuntime::WaitForSessionCleanup() {
   pending_reconnects_.clear();
-  auto drain = [](std::future<void>& task) {
+  auto drain = [](auto& task) {
     if (!task.valid()) return;
     try {
       task.get();
@@ -665,6 +755,10 @@ void GuiRuntime::WaitForSessionCleanup() {
     }
   };
   drain(connection_peer_cleanup_);
+  connection_peer_cleanup_ = {};
+  for (auto& close : id_peer_closes_)
+    if (close.completion.valid()) close.completion.wait();
+  PollIdPeerCloses();
   for (auto& [id, task] : controller_cleanup_tasks_) drain(task);
   controller_cleanup_tasks_.clear();
   for (auto& [id, task] : session_cleanup_tasks_) {
@@ -722,9 +816,7 @@ std::shared_ptr<GuiRuntime::RemoteSession> GuiRuntime::FindRemoteSession(
   if (it == remote_sessions_.end()) {
     if (remote_id.rfind("lan-", 0) == 0)
       for (const auto& [_, props] : remote_sessions_)
-        if (props->lan_session_ && !props->closing_ &&
-            Thumbnail::LanRecordId(props->lan_session_->target.device_id) ==
-                remote_id)
+        if (!props->closing_ && props->lan_record_id_ == remote_id)
           return props;
     return nullptr;
   }
@@ -737,6 +829,7 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
   if (background) intent = ConnectionIntent::Wall; // legacy wall caller compatibility
   const bool wall = IsWallConnection(intent);
   const bool interactive = NeedsInteractiveAuthorization(intent);
+  if (interactive && !IdConnectionsAllowed()) return -1;
   // Do not recreate a failed peer or send another probe during a server cooldown.
   if (const auto current = FindRemoteSession(remote_id);
       current && current->connection_auth_.Get().retry_after > 0) {
@@ -759,10 +852,14 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
   }
   // Wall requests, including deferred reconnects, must not replace the single
   // interactive presence probe. Join reports availability for each session.
-  if (interactive && !bypass_presence_check &&
+  if (interactive && !background && !bypass_presence_check &&
+      !DetachedHostFrontend() && (!password || !*password) &&
       !device_presence_cache_.IsOnline(remote_id)) {
     int ret = RequestSingleDevicePresence(remote_id, password,
                                           remember_password, intent);
+    if (ret != 0 && DetachedHostFrontend()) {
+      return ConnectTo(remote_id, password, remember_password, true);
+    }
     if (ret != 0) {
       offline_warning_text_ =
           localization::device_offline[localization_language_index_];
@@ -774,6 +871,9 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
     return -1;
   }
 
+  // A DeskHub request may bypass presence checks while a server switch is
+  // draining the old peer. Its connection template still points at that server.
+  if (!peer_) return -1;
   LOG_INFO("Connecting to remote device");
   LOG_DEBUG("Connect to [{}]", remote_id);
   if (interactive) connection_dialog_target_ = remote_id;
@@ -824,20 +924,25 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
       if (remote_sessions_.find(remote_id) == remote_sessions_.end()) {
         remote_sessions_[remote_id] = std::make_shared<RemoteSession>();
         auto props = remote_sessions_[remote_id];
+        props->history_store_ = thumbnail_;
+        props->history_generation_ = thumbnail_->RecordGeneration(remote_id);
         props->local_id_ = "C-" + std::string(client_id_);
         props->remote_id_ = remote_id;
         props->device_preference_key_ = nlohmann::json::array({"signal",
             config_center_->GetSignalServerHost(), config_center_->GetSignalServerPort(),
             remote_id}).dump();
+        props->clipboard_sync_enabled_ =
+            config_center_->IsDeviceClipboardSyncEnabled(props->device_preference_key_);
         props->connection_intent_ = intent;
         props->wall_managed_ = wall;
-        props->stream_window_open_ = OpensDesktop(intent);
-        props->control_mouse_ = AllowsControl(intent);
-        props->enable_mouse_control_ = AllowsControl(intent);
-        props->audio_capture_button_pressed_ = WantsSessionAudio(intent);
+        props->stream_window_open_ = OpensDesktop(intent) && !background;
+        props->control_mouse_ = AllowsControl(intent) && !background;
+        props->enable_mouse_control_ = AllowsControl(intent) && !background;
+        props->audio_capture_button_pressed_ = WantsSessionAudio(intent) && !background;
         props->audio_allowed_ = WantsSessionAudio(intent);
         memcpy(&props->params_, &params_, sizeof(MiniRtcParams));
         props->params_.user_id = props->local_id_.c_str();
+        props->params_.on_receive_video_frame = PeerEventHandler::OnReceiveVideoBuffer;
         props->peer_events_ = std::make_shared<PeerEventHandler>(*this);
         props->params_.user_data = props->peer_events_.get();
         props->peer_ = MiniRtcCreatePeerWithVideoCodec(
@@ -851,12 +956,8 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
           return -1;
         }
 
-        const auto& displays = devices_.display_info_list();
-        for (size_t index = 0; index < displays.size(); ++index) {
-          const std::string stream_id = MakeDisplayStreamId(index);
-          MiniRtcAddVideoStream(props->peer_, stream_id.c_str());
-        }
         MiniRtcAddAudioStream(props->peer_, props->audio_label_.c_str());
+        MiniRtcAddAudioStream(props->peer_, kMicrophoneStream);
         MiniRtcAddDataStream(props->peer_, props->data_label_.c_str(), false);
         MiniRtcAddDataStream(props->peer_, props->mouse_label_.c_str(), true);
         MiniRtcAddDataStream(props->peer_, props->keyboard_label_.c_str(), true);

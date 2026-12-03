@@ -20,11 +20,6 @@ function setup_targets()
         "CROSSDESK_VERSION_NUMERIC=" .. table.concat(version_parts, ","))
 
     local function copy_slint_runtime(target)
-        if not target:is_plat("windows", "linux") and
-            not (target:is_plat("macosx") and target:name() == "crossdesk") then
-            return
-        end
-
         local slint = target:pkg("slint")
         if not slint and target:dep("gui") then
             slint = target:dep("gui"):pkg("slint")
@@ -36,7 +31,11 @@ function setup_targets()
             local library = target:is_plat("macosx") and "libslint_cpp.dylib" or "libslint_cpp.so"
             local runtime = path.join(runtime_dir, library)
             assert(os.isfile(runtime), "Slint runtime not found: " .. runtime)
-            os.cp(runtime, target:targetdir())
+            -- Replace atomically for concurrent linkers and macOS code signing.
+            os.mkdir(target:targetdir())
+            local staged = path.join(target:targetdir(), path.filename(os.tmpfile()))
+            os.cp(runtime, staged)
+            os.mv(staged, path.join(target:targetdir(), library))
             return
         end
         local runtime_dll = path.join(runtime_dir, "slint_cpp.dll")
@@ -53,9 +52,14 @@ function setup_targets()
         os.cp(runtime_dll, target:targetdir())
     end
 
-    -- Keep runtime deployment independent of each target's after_build callback.
     rule("crossdesk.slint_runtime")
-        after_build(copy_slint_runtime)
+        if is_plat("linux", "macosx") then
+            -- The linker may search the output directory before the package.
+            -- Stage the selected runtime before it can resolve an older copy.
+            before_link(copy_slint_runtime)
+        elseif is_plat("windows") then
+            after_build(copy_slint_runtime)
+        end
     rule_end()
 
     -- Amyuni usbmmidd_v2 virtual display driver for headless Windows hosts.
@@ -66,7 +70,8 @@ function setup_targets()
             return
         end
         local source = path.join(os.projectdir(), "apps/desktop/resources/windows/usbmmidd_v2")
-        assert(os.isfile(path.join(source, "deviceinstaller64.exe")),
+        assert(os.isfile(path.join(source, "deviceinstaller64.exe")) and
+            os.isfile(path.join(source, "deviceinstaller.exe")),
             "usbmmidd_v2 driver package not found: " .. source)
         local destination = path.join(target:targetdir(), "usbmmidd_v2")
         os.tryrm(destination)
@@ -107,12 +112,14 @@ function setup_targets()
         if is_os("windows") then
             add_files("apps/desktop/src/platform/windows/system_info.cpp",
                 "apps/desktop/src/platform/windows/screen_lock.cpp",
-                "apps/desktop/src/platform/windows/desktop_automation.cpp")
-            add_syslinks("Advapi32", "Wtsapi32", "Ole32", "OleAut32", "Uiautomationcore", {public = true})
+                "apps/desktop/src/platform/windows/desktop_automation.cpp",
+                "apps/desktop/src/platform/windows/drop_directory.cpp")
+            add_syslinks("Advapi32", "Wtsapi32", "Ole32", "OleAut32", "Uiautomationcore", "Shell32", "Uuid", {public = true})
         elseif is_os("macosx") then
             add_files("apps/desktop/src/platform/macos/system_info.cpp",
                 "apps/desktop/src/platform/macos/screen_lock.cpp",
                 "apps/desktop/src/platform/macos/desktop_automation.mm")
+            add_files("apps/desktop/src/platform/macos/drop_directory.mm", {mxxflags = "-fobjc-arc"})
             add_frameworks("AppKit", "ApplicationServices", {public = true})
         elseif is_os("linux") then
             add_files("apps/desktop/src/platform/linux/system_info.cpp",
@@ -180,6 +187,17 @@ function setup_targets()
         set_default(false)
         add_includedirs("apps/desktop/src/platform/macos/input")
         add_files("apps/desktop/tests/macos_keyboard_modifier_state_test.cpp")
+
+    if is_os("macosx") then
+        target("macos_keyboard_capturer_test")
+            set_kind("binary")
+            set_default(false)
+            add_includedirs("apps/desktop/src/platform/macos/input",
+                "apps/desktop/src/device_controller", "apps/desktop/src/common",
+                "apps/desktop/src/log", "libs/wire/include")
+            add_files("apps/desktop/tests/macos_keyboard_capturer_test.cpp")
+            add_frameworks("ApplicationServices", "Carbon", "IOKit")
+    end
 
     target("cursor_position_test")
         set_kind("binary")
@@ -249,6 +267,17 @@ function setup_targets()
             add_syslinks("user32")
     end
 
+    if is_os("macosx") then
+        target("macos_keyboard_tap_state_test")
+            set_kind("binary")
+            set_default(false)
+            add_includedirs("apps/desktop/src/platform/macos/input",
+                "apps/desktop/src/device_controller", "apps/desktop/src/common",
+                "apps/desktop/src/log", "libs/wire/include")
+            add_files("apps/desktop/tests/macos_keyboard_tap_state_test.cpp")
+            add_frameworks("ApplicationServices", "Carbon", "IOKit")
+    end
+
     target("windows_sas_guard_test")
         set_kind("binary")
         set_default(false)
@@ -293,7 +322,7 @@ function setup_targets()
                 "apps/desktop/src/screen_capturer", "apps/desktop/src/device_controller",
                 "apps/desktop/src/platform/linux/common", "libs/wire/include",
                 "deps/submodules/minirtc/src/api")
-            add_syslinks("X11", "Xrandr", "Xfixes", "Xtst", "pthread")
+            add_syslinks("X11", "Xext", "Xrandr", "Xfixes", "Xtst", "pthread")
             add_files("apps/desktop/tests/linux_x11_capture_recovery_test.cpp")
     end
 
@@ -418,8 +447,9 @@ function setup_targets()
         add_deps("rd_log", "desktop_common", "crossdesk_wire")
         add_includedirs("apps/desktop/src/screen_capturer", {public = true})
         add_includedirs("deps/submodules/minirtc/src/api", {public = true})
+        add_includedirs("deps/submodules/minirtc/src/shared")
         if is_os("windows") then
-            add_deps("privacy")
+            add_deps("privacy", "windows_hdr_capture")
             add_packages("libyuv", "nlohmann_json")
             add_files("apps/desktop/src/screen_capturer/captured_nv12_frame.cpp")
             add_files("apps/desktop/src/platform/windows/screen_capturer/screen_capturer_dxgi.cpp",
@@ -433,13 +463,15 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/screen_capturer",
                 "apps/desktop/src/platform/windows/service",
                 "apps/desktop/src/platform/windows/virtual_display")
-            add_syslinks("Setupapi", "RuntimeObject", {public = true})
+            add_syslinks("Setupapi", "RuntimeObject", "PowrProf", {public = true})
         elseif is_os("macosx") then
             add_deps("privacy")
             add_mxxflags("-fobjc-arc")
             add_files("apps/desktop/src/platform/macos/screen_capturer/*.cpp",
-                "apps/desktop/src/platform/macos/screen_capturer/*.mm")
-            add_includedirs("apps/desktop/src/platform/macos/screen_capturer")
+                "apps/desktop/src/platform/macos/screen_capturer/*.mm",
+                "apps/desktop/src/platform/macos/virtual_display/*.mm")
+            add_includedirs("apps/desktop/src/platform/macos/screen_capturer",
+                "deps/submodules/minirtc/src/media/resolution_adapter")
         elseif is_os("linux") then
             add_deps("privacy")
             add_packages("libyuv")
@@ -478,6 +510,7 @@ function setup_targets()
             add_files("apps/desktop/src/platform/windows/speaker_capturer/*.cpp")
             add_includedirs("apps/desktop/src/platform/windows/speaker_capturer")
         elseif is_os("macosx") then
+            add_packages("libsdl3")
             add_files("apps/desktop/src/platform/macos/speaker_capturer/*.cpp")
             add_files("apps/desktop/src/platform/macos/speaker_capturer/*.mm",
                 {mxxflags = "-fobjc-arc"})
@@ -504,6 +537,7 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/input")
             add_syslinks("Wtsapi32", {public = true})
         elseif is_os("macosx") then
+            add_frameworks("Carbon", {public = true})
             add_files("apps/desktop/src/platform/macos/input/mouse/*.cpp",
                 "apps/desktop/src/platform/macos/input/keyboard/*.cpp",
                 "apps/desktop/src/platform/macos/input/device_controller_factory.cpp")
@@ -552,11 +586,12 @@ function setup_targets()
             set_kind("object")
             add_deps("private_file")
             add_packages("nlohmann_json")
+            add_files("apps/desktop/src/platform/windows/service/unattended_security.cpp")
             add_files("apps/desktop/src/platform/windows/service/unattended_config.cpp")
             add_files("apps/desktop/src/platform/windows/service/shared_identity.cpp")
             add_includedirs("apps/desktop/src")
             add_includedirs("apps/desktop/src/platform/windows/service")
-            add_syslinks("Advapi32", "Shell32", "Ole32", {public = true})
+            add_syslinks("Advapi32", "Shell32", "Ole32", "Ntdll", {public = true})
 
         target("windows_unattended_security_test")
             set_kind("binary")
@@ -768,12 +803,15 @@ function setup_targets()
             add_files("apps/desktop/src/platform/windows/gui/application/unattended_application.cpp")
             add_files("apps/desktop/src/platform/windows/gui/application/local_host_application.cpp",
                 "apps/desktop/src/platform/windows/service/local_host_channel.cpp")
-            add_syslinks("Wtsapi32")
+            add_syslinks("Wtsapi32", "Shell32", "Ole32")
             add_links("opengl32")
             add_syslinks("Comctl32", "Iphlpapi", "Ws2_32", "Advapi32", "Crypt32", {public = true})
             add_files("apps/desktop/src/platform/windows/gui/tray/win_tray.cpp",
                 "apps/desktop/src/platform/windows/gui/slint_backend.cpp",
+                "apps/desktop/src/platform/windows/gui/d3d11_opengl_video.cpp",
+                "apps/desktop/src/platform/windows/gui/folder_dialog.cpp",
                 "apps/desktop/src/platform/windows/gui/window_icons.cpp",
+                "apps/desktop/src/platform/windows/gui/window_fullscreen_shortcut.cpp",
                 "apps/desktop/src/platform/windows/gui/window_taskbar.cpp",
                 "apps/desktop/src/platform/windows/gui/session_end_observer.cpp",
                 "apps/desktop/src/platform/windows/gui/slint_renderer_probe.cpp",
@@ -787,6 +825,9 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/gui/tray")
             add_includedirs("apps/desktop/src/platform/windows/service")
         elseif is_os("macosx") then
+            add_files("apps/desktop/resources/macos/crossdesk.icns",
+                "apps/desktop/resources/macos/status_item.svg",
+                {rule = "utils.bin2c", nozeroend = true})
             add_files("apps/desktop/src/platform/macos/gui/runtime/*.mm",
                 "apps/desktop/src/platform/macos/gui/tray/*.mm",
                 "apps/desktop/src/platform/macos/gui/window_drag_mac.mm",
@@ -798,8 +839,11 @@ function setup_targets()
                 "apps/desktop/src/platform/macos/gui/tray")
         elseif is_os("linux") then
             add_links("GL")
+            add_syslinks("fribidi", {public = true})
             add_deps("headless_console")
-            add_files("apps/desktop/src/platform/linux/gui/tray/linux_tray.cpp",
+            remove_files("apps/desktop/src/gui/features/devices/virtual_microphone.cpp")
+            add_files("apps/desktop/src/platform/linux/virtual_microphone/crossdesk_microphone.cpp",
+                "apps/desktop/src/platform/linux/gui/tray/linux_tray.cpp",
                 "apps/desktop/src/platform/linux/gui/wayland_activation.cpp",
                 "apps/desktop/src/platform/linux/gui/cuda_graphics.cpp",
                 "apps/desktop/src/platform/common/gui/opengl_video_renderer.cpp",
@@ -812,10 +856,16 @@ function setup_targets()
         end
 
     if is_os("windows") then
+        target("windows_hdr_capture")
+            set_kind("static")
+            add_files("apps/desktop/src/platform/windows/screen_capturer/hdr_capture.cpp")
+            add_includedirs("apps/desktop/src/platform/windows/screen_capturer", {public = true})
+            add_syslinks("d3dcompiler", "d3d11", "dxgi", "user32", {public = true})
+
         target("wgc_plugin")
             set_kind("shared")
             add_packages("libyuv")
-            add_deps("rd_log", "path_manager", "crossdesk_wire")
+            add_deps("rd_log", "path_manager", "crossdesk_wire", "windows_hdr_capture")
             add_defines("CROSSDESK_WGC_PLUGIN_BUILD=1")
             -- Keep the project on C++17 while C++/WinRT still falls back to
             -- MSVC's deprecated experimental coroutine header.
@@ -853,14 +903,12 @@ function setup_targets()
 
         target("crossdesk_session_helper")
             set_kind("binary")
-              add_deps("crossdesk_privacy_cursor_helper", {inherit = false})
-              add_deps("wgc_plugin", {inherit = false})
+            add_deps("wgc_plugin", {inherit = false})
             add_packages("libyuv", "nlohmann_json")
-            add_deps("rd_log", "path_manager")
+            add_deps("rd_log", "path_manager", "windows_hdr_capture")
             add_links("Advapi32", "User32", "Wtsapi32", "Gdi32", "Setupapi",
                   "d3d11", "dxgi", "RuntimeObject")
             add_files("apps/desktop/src/platform/windows/service/session_helper_main.cpp")
-              add_files("apps/desktop/src/platform/windows/privacy/privacy_cursor_guard.cpp")
             add_files("apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp")
             add_files("apps/desktop/resources/windows/crossdesk_session_helper.rc",
                 {defines = windows_resource_defines})
@@ -892,9 +940,28 @@ function setup_targets()
             add_links("Advapi32", "Wtsapi32", "Ole32", "Userenv")
             add_deps("wgc_plugin", "crossdesk_service", "crossdesk_session_helper", "crossdesk_terminal_bridge")
             add_files(crossdesk_windows_resource, {defines = windows_resource_defines})
+        elseif is_os("macosx") then
+            -- xmake run starts the bare executable. TCC also needs the usage
+            -- description when there is no application bundle on disk.
+            add_ldflags("-Wl,-sectcreate,__TEXT,__info_plist," ..
+                path.join(os.projectdir(), "apps/desktop/resources/macos/microphone_usage.plist"), {force = true})
         elseif is_os("linux") then
             add_files("apps/desktop/src/platform/linux/headless/headless_session.cpp")
         end
         add_rules("crossdesk.slint_runtime")
-        after_build(copy_usbmmidd_package)
+        if is_os("macosx") then
+            after_build(function(target)
+                import("core.project.depend")
+                local desktop = path.join(os.projectdir(), "apps/desktop")
+                local script = path.join(desktop, "scripts/macos/bundle_microphone.sh")
+                local package = path.join(target:targetdir(), "CrossDeskMicrophone.pkg")
+                depend.on_changed(function()
+                    os.vrunv("bash", {script, package})
+                end, {dependfile = target:dependfile(package), changed = not os.isfile(package),
+                    files = {script, path.join(desktop, "resources/macos/CrossDeskMicrophone-Info.plist"),
+                        path.join(desktop, "src/platform/macos/virtual_microphone/crossdesk_microphone.cpp")}})
+            end)
+        elseif is_os("windows") then
+            after_build(copy_usbmmidd_package)
+        end
 end

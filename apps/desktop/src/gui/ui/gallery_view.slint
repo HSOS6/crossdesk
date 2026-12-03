@@ -32,6 +32,7 @@ export struct GalleryTile {
     id: string,
     name: string,
     host-name: string,
+    endpoint: string,
     group-names: string,
     status: string,
     connected: bool,
@@ -44,6 +45,7 @@ export struct GalleryTile {
 }
 export struct GalleryRecentDevice {
     id: string,
+    endpoint: string,
     name: string,
     selected: bool,
     added: bool,
@@ -51,6 +53,7 @@ export struct GalleryRecentDevice {
 }
 export struct GalleryActionDevice {
     id: string,
+    endpoint: string,
     name: string,
     connected: bool,
 }
@@ -154,12 +157,15 @@ export component GalleryView inherits Rectangle {
         ? root.card-content-width : root.rail-preview-width) / 1px;
     out property <float> preview-height: (root.focused.id == ""
         ? root.card-preview-height : root.rail-preview-height) / 1px;
+    out property <bool> pointer-shift;
     callback pointer-input(PointerEventButton, PointerEventKind, length, length);
     callback scroll-input(length, length, length, length);
     callback key-input(string, bool, bool, bool, bool, bool);
     in property <[GalleryTile]> tiles;
     in property <[string]> groups;
     in-out property <int> group-index: 0;
+    callback rename-group-requested(string);
+    callback delete-group-requested(string);
     // Pagination and rendering share the same fixed-aspect cell geometry.
     out property <int> columns: max(1, floor(grid.width / root.card-width));
     out property <int> rows: max(1, floor(grid.height / root.card-height));
@@ -189,10 +195,12 @@ export component GalleryView inherits Rectangle {
     in property <[GalleryActionDevice]> selected-devices;
     callback action(string, string);
     callback swap-devices(string, string) -> bool;
-    callback add-device(string, string, string, bool) -> bool;
+    in property <bool> ip-direct-enabled;
+    private property <bool> adding-ip;
+    callback add-device(string, string, string, bool, bool) -> bool;
     callback import-recent(string) -> bool;
     callback edit-alias(string, string);
-    callback edit-groups(string, string);
+    callback edit-groups(string, string, string);
     callback remove-device(string);
     background: Theme.canvas;
     changed adding => { if root.adding { root.action("release", ""); } }
@@ -204,6 +212,7 @@ export component GalleryView inherits Rectangle {
         root.device-tooltip-id = tile.id;
     }
     public function reset-transient() {
+        group-filter.close-menu();
         root.resizing = false;
         root.focus-resizing = false;
         root.cancel-device-drag();
@@ -323,6 +332,10 @@ export component GalleryView inherits Rectangle {
             system-count: 1;
             model: root.groups;
             current-index <=> root.group-index;
+            rename-label: GalleryStrings.texts[220];
+            rename-requested(name) => { root.rename-group-requested(name); }
+            delete-label: GalleryStrings.texts[217];
+            delete-requested(name) => { root.delete-group-requested(name); }
             selected(index) => { root.action("group", index); }
         }
         // Right cluster ends 8px before the always-visible view controls.
@@ -347,11 +360,15 @@ export component GalleryView inherits Rectangle {
             menu-width: 220px;
             items: [
                 {label: GalleryStrings.texts[154], enabled: true},
+                {label: GalleryStrings.texts[238], enabled: root.ip-direct-enabled},
                 {label: GalleryStrings.texts[155], enabled: true},
             ];
             opened => { root.device-tooltip-id = ""; root.action("release", ""); }
             selected(index) => {
-                if index == 0 { root.action("add-open", ""); root.adding = true; }
+                if index < 2 {
+                    root.adding-ip = index == 1;
+                    root.action("add-open", ""); root.adding = true;
+                }
                 else { root.action("recent-open", ""); root.importing = true; }
             }
         }
@@ -458,7 +475,7 @@ export component GalleryView inherits Rectangle {
         for tile[index] in root.tiles: tile-card := Rectangle {
             private property <string> presence: tile.online ? GalleryStrings.texts[166]
                 : tile.presence-known ? GalleryStrings.texts[167] : GalleryStrings.texts[100];
-            private property <string> details: tile.name + "\n" + tile.host-name + "\nID: " + tile.id + "\n" + tile.group-names + "\n" + self.presence;
+            private property <string> details: tile.name + "\n" + tile.host-name + "\n" + (tile.endpoint == "" ? "ID: " + tile.id : tile.endpoint) + "\n" + tile.group-names + "\n" + self.presence;
             private property <string> meta: tile.host-name != "" ? tile.host-name : tile.group-names;
             accessible-role: button; accessible-label: self.details;
             accessible-action-default => { root.action(root.batch && !root.simplified ? "select" : "focus", tile.id); }
@@ -588,7 +605,7 @@ export component GalleryView inherits Rectangle {
                     remove-label: GalleryStrings.texts[168];
                     connected: tile.connected;
                     edit-alias => { root.action("release", ""); root.edit-alias(tile.id, tile.name); }
-                    edit-groups => { root.edit-groups(tile.id, tile.name); }
+                    edit-groups => { root.edit-groups(tile.id, tile.name, tile.endpoint); }
                     remove-device => { root.action("release", ""); root.remove-device(tile.id); }
                     connect-device => { root.action("connect", tile.id); }
                     disconnect-device => { root.action("disconnect", tile.id); }
@@ -738,12 +755,18 @@ export component GalleryView inherits Rectangle {
                         changed has-hover => { if !self.has-hover && !self.pressed { RemoteCursor.reset(); } }
                         pointer-event(event) => {
                             if !root.input-suspended {
-                                if event.kind == PointerEventKind.down { video-focus.focus(); }
+                                if event.kind == PointerEventKind.down {
+                                    video-focus.focus();
+                                    root.pointer-shift = event.modifiers.shift;
+                                }
                                 if root.controlling { root.pointer-input(event.button, event.kind, self.mouse-x, self.mouse-y); }
                             }
                         }
                         scroll-event(event) => {
-                            if root.controlling && !root.input-suspended { root.scroll-input(event.delta-x, event.delta-y, self.mouse-x, self.mouse-y); }
+                            if root.controlling && !root.input-suspended {
+                                root.pointer-shift = event.modifiers.shift;
+                                root.scroll-input(event.delta-x, event.delta-y, self.mouse-x, self.mouse-y);
+                            }
                             accept
                         }
                     }
@@ -794,7 +817,7 @@ export component GalleryView inherits Rectangle {
                     rail-card := Card {
                         private property <string> presence: tile.online ? GalleryStrings.texts[166]
                             : tile.presence-known ? GalleryStrings.texts[167] : GalleryStrings.texts[100];
-                        private property <string> details: tile.name + "\n" + tile.host-name + "\nID: " + tile.id + "\n" + tile.group-names + "\n" + self.presence;
+                        private property <string> details: tile.name + "\n" + tile.host-name + "\n" + (tile.endpoint == "" ? "ID: " + tile.id : tile.endpoint) + "\n" + tile.group-names + "\n" + self.presence;
                         width: root.rail-preview-width + root.card-inset;
                         height: root.rail-card-height;
                         radius: Theme.radius-md;
@@ -1177,7 +1200,7 @@ export component GalleryView inherits Rectangle {
             height: 360px;
             TouchArea {}
             function submit() {
-                if root.add-device(device-id.text, password.text, group.text, remember.checked) {
+                if root.add-device(device-id.text, password.text, group.text, remember.checked, root.adding-ip) {
                     password.text = "";
                     root.adding = false;
                 }
@@ -1196,14 +1219,16 @@ export component GalleryView inherits Rectangle {
                 x: Theme.space-5; y: 68px;
                 width: parent.width - Theme.space-5 * 2;
                 height: 16px;
-                text: GalleryStrings.texts[191];
+                text: root.adding-ip ? GalleryStrings.texts[234] : GalleryStrings.texts[191];
             }
             device-id := Field {
                 x: Theme.space-5; y: 88px;
                 width: parent.width - Theme.space-5 * 2;
                 height: Theme.field-height;
-                placeholder: GalleryStrings.texts[192];
+                placeholder: root.adding-ip ? "home.example.net:52888" : GalleryStrings.texts[192];
+                numeric: !root.adding-ip;
                 mono: true;
+                accepted => { password.focus-input(); }
             }
             Label {
                 x: Theme.space-5; y: 132px;
@@ -1217,6 +1242,7 @@ export component GalleryView inherits Rectangle {
                 height: Theme.field-height;
                 placeholder: GalleryStrings.texts[194];
                 secret: true;
+                accepted => { group.focus-input(); }
             }
             Label {
                 x: Theme.space-5; y: 196px;
@@ -1350,7 +1376,7 @@ export component GalleryView inherits Rectangle {
                             x: Theme.space-3 + 26px; y: 23px;
                             width: parent.width - self.x - 108px;
                             height: 16px;
-                            text: device.id;
+                            text: device.endpoint == "" ? device.id : device.endpoint;
                             color: device.added ? Theme.ink-subtle : Theme.ink-muted;
                             font-family: Theme.font-mono;
                             font-size: Theme.text-caption;
@@ -1364,6 +1390,7 @@ export component GalleryView inherits Rectangle {
                             height: 16px;
                             text: device.added ? GalleryStrings.texts[200]
                                 : device.online ? GalleryStrings.texts[166]
+                                : device.endpoint != "" ? GalleryStrings.texts[100]
                                 : GalleryStrings.texts[167];
                             horizontal-alignment: right;
                             overflow: elide;
@@ -1476,7 +1503,7 @@ export component GalleryView inherits Rectangle {
                             x: Theme.space-3; y: 23px;
                             width: parent.width - Theme.space-3 - 100px;
                             height: 16px;
-                            text: device.id;
+                            text: device.endpoint == "" ? "ID  " + device.id : device.endpoint;
                             color: Theme.ink-muted;
                             font-family: Theme.font-mono;
                             font-size: Theme.text-caption;

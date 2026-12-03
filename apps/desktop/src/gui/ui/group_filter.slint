@@ -5,6 +5,7 @@
 import { Floating, Divider, MenuRow } from "primitives.slint";
 import { Theme } from "ui_theme.slint";
 import { ScrollView } from "std-widgets.slint";
+import { FontAwesomeIcons, ControlStyle, IconButton } from "common.slint";
 
 // Shared by history and DeskHub; system choices precede the named groups.
 export component GroupFilter inherits Rectangle {
@@ -26,6 +27,10 @@ export component GroupFilter inherits Rectangle {
     out property <bool> has-focus: trigger-focus.has-focus || popup.is-open;
     out property <bool> has-hover: root.enabled && trigger-touch.has-hover && !popup.is-open;
     callback selected(int);
+    in property <string> rename-label;
+    callback rename-requested(string);
+    in property <string> delete-label;
+    callback delete-requested(string);
     private property <bool> has-divider: root.system-count > 0 && root.model.length > root.system-count;
     private property <length> row-height: Theme.control-height;
     private property <length> divider-spacing: 6px;
@@ -112,6 +117,16 @@ export component GroupFilter inherits Rectangle {
             return accept;
         }
         if event.text == Key.Escape && popup.is-open { popup.close(); return accept; }
+        if event.text == Key.F2 && popup.is-open && root.rename-label != ""
+            && root.current-index >= root.system-count && root.current-index < root.model.length {
+            let current = root.model[root.current-index];
+            root.rename-requested(current); popup.close(); return accept;
+        }
+        if event.text == Key.Delete && popup.is-open && root.delete-label != ""
+            && root.current-index >= root.system-count && root.current-index < root.model.length {
+            let current = root.model[root.current-index];
+            root.delete-requested(current); popup.close(); return accept;
+        }
         return reject;
     }
     Text {
@@ -186,6 +201,9 @@ export component GroupFilter inherits Rectangle {
                             width: parent.width - Theme.space-4;
                         }
                         for choice[index] in root.model: Rectangle {
+                            private property <bool> renamable: root.rename-label != "" && index >= root.system-count;
+                            private property <bool> deletable: root.delete-label != "" && index >= root.system-count;
+                            private property <length> actions-width: (self.renamable ? 24px : 0px) + (self.deletable ? 24px : 0px);
                             y: index * root.row-height + (root.has-divider && index >= root.system-count ? root.divider-spacing : 0px);
                             width: parent.width;
                             height: root.row-height;
@@ -196,7 +214,7 @@ export component GroupFilter inherits Rectangle {
                                 clicked => { root.choose(index); popup.close(); }
                             }
                             if index == root.current-index: Text {
-                                x: parent.width - 26px;
+                                x: parent.width - 26px - parent.actions-width;
                                 width: 14px; height: parent.height;
                                 text: "\u{f00c}";
                                 color: Theme.accent;
@@ -208,6 +226,27 @@ export component GroupFilter inherits Rectangle {
                             if index > 0 && !(root.has-divider && index == root.system-count): Divider {
                                 y: 0px;
                                 width: parent.width;
+                            }
+                            if self.renamable: IconButton {
+                                x: parent.width - (parent.deletable ? 48px : 24px);
+                                width: 24px; height: parent.height;
+                                icon: FontAwesomeIcons.pen; icon-size: 11px;
+                                hover-background: index == root.current-index ? ControlStyle.selected-pressed : ControlStyle.hover;
+                                pressed-background: index == root.current-index ? ControlStyle.selected : ControlStyle.pressed;
+                                accessible-role: button;
+                                accessible-label: root.rename-label + " " + choice;
+                                accessible-action-default => { self.clicked(); }
+                                // Closing the popup destroys this row and its choice binding.
+                                clicked => { let target = choice; root.rename-requested(target); popup.close(); }
+                            }
+                            if self.deletable: IconButton {
+                                x: parent.width - self.width; width: 24px; height: parent.height;
+                                icon: FontAwesomeIcons.trash-can; icon-size: 11px; danger: true;
+                                accessible-role: button;
+                                accessible-label: root.delete-label + " " + choice;
+                                accessible-action-default => { self.clicked(); }
+                                // Closing the popup destroys this row and its choice binding.
+                                clicked => { let target = choice; root.delete-requested(target); popup.close(); }
                             }
                         }
                     }

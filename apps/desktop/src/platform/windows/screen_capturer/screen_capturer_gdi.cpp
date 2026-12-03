@@ -1,20 +1,121 @@
 #include "screen_capturer_gdi.h"
 
-#include <algorithm>
+#include <d3d10_1.h>
+#include <dxgi1_2.h>
+
 #include <chrono>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include <display_stream_id.h>
+#include "capture_frame_pacer.h"
+#include "capture_dib.h"
 #include "captured_cursor_state.h"
 #include "cursor_draw.h"
 #include "display_label.h"
+#include "dxgi_nv12_frames.h"
 #include "libyuv.h"
 #include "rd_log.h"
 
 namespace crossdesk {
+namespace {
+using Microsoft::WRL::ComPtr;
 
-ScreenCapturerGdi::ScreenCapturerGdi() {}
+bool CopyDesktop(HDC target, HDC screen, const DisplayInfo& display, int width,
+                 int height, bool show_cursor, bool& cursor_embedded) {
+  if (!BitBlt(target, 0, 0, width, height, screen, display.left, display.top,
+              SRCCOPY | CAPTUREBLT))
+    return false;
+  CURSORINFO cursor{sizeof(CURSORINFO)};
+  cursor_embedded = show_cursor && GetCursorInfo(&cursor) &&
+                    DrawCursorInCapture(target, cursor, display.left, display.top,
+                                        width, height);
+  return GdiFlush() != FALSE;
+}
+
+class GdiGpuSurface {
+ public:
+  static std::unique_ptr<GdiGpuSurface> Create(int width, int height) {
+    // GDI reads from the virtual desktop DC. D3D is only the destination, so
+    // this also works when the selected monitor has no duplicable DXGI output.
+    ComPtr<ID3D11Device> device;
+    constexpr UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                           D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                 flags, nullptr, 0, D3D11_SDK_VERSION, &device,
+                                 nullptr, nullptr)))
+      return nullptr;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC adapter_desc{};
+    if (FAILED(device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
+        FAILED(adapter->GetDesc(&adapter_desc)))
+      return nullptr;
+
+    // GetDC holds the capture device during the desktop blit. Give the
+    // asynchronous encoder a separate device on the same adapter so it can
+    // consume the previous shared NV12 slot while GDI fills the next frame.
+    ComPtr<ID3D11Device> consumer;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D10Multithread> multithread;
+    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                 flags, nullptr, 0, D3D11_SDK_VERSION, &consumer,
+                                 nullptr, &context)) ||
+        FAILED(context.As(&multithread)))
+      return nullptr;
+    multithread->SetMultithreadProtected(TRUE);
+    auto gpu = std::make_unique<GdiGpuSurface>();
+    gpu->frames_ = DxgiNv12Frames::CreateForCapture(
+        device.Get(), adapter_desc.VendorId, gpu->demand_, consumer.Get());
+    if (!gpu->frames_) return nullptr;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &gpu->texture_)) ||
+        FAILED(gpu->texture_.As(&gpu->surface_)))
+      return nullptr;
+    LOG_INFO("GDI: prepared {}x{} GPU capture surface on '{}'", width, height,
+             WideToUtf8(adapter_desc.Description));
+    return gpu;
+  }
+
+  ComPtr<DxgiNv12Frame> Capture(HDC screen, const DisplayInfo& display,
+                                int width, int height, bool show_cursor,
+                                bool& cursor_embedded) {
+    if (!surface_ || !frames_->HasAvailableOutput() ||
+        (demand_ && !demand_->TryNative()))
+      return {};
+    HDC dc = nullptr;
+    HRESULT hr = surface_->GetDC(TRUE, &dc);
+    bool copied = false;
+    if (SUCCEEDED(hr)) {
+      copied = CopyDesktop(dc, screen, display, width, height, show_cursor,
+                           cursor_embedded);
+      hr = surface_->ReleaseDC(nullptr);
+    }
+    if (FAILED(hr) || !copied) {
+      LOG_WARN("GDI: GPU surface capture failed on '{}', using CPU NV12", display.name);
+      surface_.Reset();
+      return {};
+    }
+    return frames_->Convert(texture_.Get());
+  }
+
+ private:
+  ComPtr<ID3D11Texture2D> texture_;
+  ComPtr<IDXGISurface1> surface_;
+  ComPtr<IntelCaptureDemand> demand_;
+  std::unique_ptr<DxgiNv12Frames> frames_;
+};
+}  // namespace
+
+ScreenCapturerGdi::ScreenCapturerGdi(const std::atomic<int>* live_frame_rate)
+    : live_frame_rate_(live_frame_rate) {}
 ScreenCapturerGdi::~ScreenCapturerGdi() {
   Stop();
   Destroy();
@@ -45,7 +146,7 @@ void ScreenCapturerGdi::EnumerateDisplays() {
 }
 
 int ScreenCapturerGdi::Init(const int fps, cb_desktop_data cb) {
-  fps_.store(fps > 0 ? fps : 60, std::memory_order_relaxed);
+  fps_ = fps > 0 ? fps : 60;
   callback_ = cb;
   if (!callback_) {
     LOG_ERROR("GDI: callback is null");
@@ -120,18 +221,25 @@ int ScreenCapturerGdi::ResetToInitialMonitor() {
 }
 
 void ScreenCapturerGdi::CaptureLoop() {
-  const auto frame_interval = [this] {
-    return std::chrono::milliseconds((std::max)(1, 1000 /
-        (std::max)(1, fps_.load(std::memory_order_relaxed))));
-  };
+  CaptureFramePacer pacer;
+  CaptureFramePacer::Clock::time_point last_sample{};
+  CaptureDib surface;
+  std::unique_ptr<GdiGpuSurface> gpu;
+  int gpu_monitor = -1;
   HDC screen_dc = GetDC(nullptr);
   bool dc_error_logged = false;
   bool capture_error_logged = false;
   while (running_) {
     if (paused_) {
+      last_sample = {};
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
       continue;
     }
+    const int fps = live_frame_rate_ ? live_frame_rate_->load(std::memory_order_relaxed) : fps_;
+    if (last_sample != CaptureFramePacer::Clock::time_point{})
+      pacer.Wait(last_sample, fps);
+    if (!running_ || paused_) continue;
+    last_sample = CaptureFramePacer::Clock::now();
     if (!screen_dc) {
       // The screen DC can be unavailable during a desktop switch; retry so
       // capture resumes once the desktop is reachable again.
@@ -140,7 +248,6 @@ void ScreenCapturerGdi::CaptureLoop() {
                  GetLastError());
         dc_error_logged = true;
       }
-      std::this_thread::sleep_for(frame_interval());
       screen_dc = GetDC(nullptr);
       continue;
     }
@@ -150,95 +257,59 @@ void ScreenCapturerGdi::CaptureLoop() {
     if (idx < 0 || idx >= static_cast<int>(display_info_list_.size())) {
       LOG_ERROR("GDI: CaptureLoop invalid monitor_index {} (list size {})",
                 idx, display_info_list_.size());
-      std::this_thread::sleep_for(frame_interval());
       continue;
     }
     const auto& di = display_info_list_[idx];
-    int left = di.left;
-    int top = di.top;
     int width = di.width & ~1;
     int height = di.height & ~1;
     if (width <= 0 || height <= 0) {
-      std::this_thread::sleep_for(frame_interval());
       continue;
     }
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = width;
-    bmi.bmiHeader.biHeight = -height;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    // GDI is the only backend on a headless desktop, where odd DIB sizes and
-    // exhausted GDI handles are plausible; never dereference a failed alloc.
-    void* bits = nullptr;
-    HDC mem_dc = CreateCompatibleDC(screen_dc);
-    HBITMAP dib = mem_dc ? CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS,
-                                            &bits, nullptr, 0)
-                         : nullptr;
-    HGDIOBJ old = (dib && bits) ? SelectObject(mem_dc, dib) : nullptr;
-    if (!old) {
-      LOG_WARN("GDI: frame buffer allocation failed ({}x{}), error={}", width,
-               height, GetLastError());
-      if (dib) DeleteObject(dib);
-      if (mem_dc) DeleteDC(mem_dc);
-      std::this_thread::sleep_for(frame_interval());
-      continue;
+    if (gpu_monitor != idx) {
+      gpu = GdiGpuSurface::Create(width, height);
+      gpu_monitor = idx;
     }
-
-    if (!BitBlt(mem_dc, 0, 0, width, height, screen_dc, left, top,
-                SRCCOPY | CAPTUREBLT)) {
-      if (!capture_error_logged) {
-        LOG_WARN("GDI: BitBlt failed, error={}; reacquiring desktop DC", GetLastError());
-        capture_error_logged = true;
+    const bool show_cursor = show_cursor_.load(std::memory_order_relaxed);
+    bool cursor_embedded = false;
+    ComPtr<DxgiNv12Frame> native;
+    if (gpu)
+      native = gpu->Capture(screen_dc, di, width, height, show_cursor,
+                            cursor_embedded);
+    const int nv12_size = width * height * 3 / 2;
+    if (!native) {
+      if (!surface.EnsureSize(width, height, screen_dc)) {
+        LOG_WARN("GDI: frame buffer allocation failed ({}x{}), error={}", width,
+                 height, GetLastError());
+        continue;
       }
-      SelectObject(mem_dc, old);
-      DeleteObject(dib);
-      DeleteDC(mem_dc);
-      ReleaseDC(nullptr, screen_dc);
-      screen_dc = nullptr;
-      std::this_thread::sleep_for(frame_interval());
-      continue;
+      if (!CopyDesktop(surface.dc(), screen_dc, di, width, height, show_cursor,
+                       cursor_embedded)) {
+        if (!capture_error_logged) {
+          LOG_WARN("GDI: desktop copy failed, error={}; reacquiring desktop DC", GetLastError());
+          capture_error_logged = true;
+        }
+        surface.Reset();
+        ReleaseDC(nullptr, screen_dc);
+        screen_dc = nullptr;
+        continue;
+      }
+      if (!nv12_frame_ || nv12_width_ != width || nv12_height_ != height) {
+        delete[] nv12_frame_;
+        nv12_frame_ = new unsigned char[nv12_size];
+        nv12_width_ = width;
+        nv12_height_ = height;
+      }
+      libyuv::ARGBToNV12(surface.bits(), width * 4, nv12_frame_, width,
+                         nv12_frame_ + width * height, width, width, height);
     }
     capture_error_logged = false;
-
-    bool cursor_embedded = false;
-    if (show_cursor_) {
-      CURSORINFO ci{};
-      ci.cbSize = sizeof(CURSORINFO);
-      if (GetCursorInfo(&ci)) {
-        cursor_embedded = DrawCursorInCapture(mem_dc, ci, left, top, width, height);
-      }
-    }
-    GdiFlush();
-
-    int stride_argb = width * 4;
-    int nv12_size = width * height * 3 / 2;
-    if (!nv12_frame_ || nv12_width_ != width || nv12_height_ != height) {
-      delete[] nv12_frame_;
-      nv12_frame_ = new unsigned char[nv12_size];
-      nv12_width_ = width;
-      nv12_height_ = height;
-    }
-
-    libyuv::ARGBToNV12(static_cast<const uint8_t*>(bits), stride_argb,
-                       nv12_frame_, width, nv12_frame_ + width * height, width,
-                       width, height);
-
     if (callback_) {
       CapturedCursorFrameScope cursor_scope(cursor_embedded);
       const std::string stream_id = MakeDisplayStreamId(idx);
-      callback_(nv12_frame_, nv12_size, width, height, stream_id.c_str(),
-                nullptr);
+      callback_(native ? nullptr : nv12_frame_, nv12_size, width, height,
+                stream_id.c_str(), native ? native->Descriptor() : nullptr);
     }
-
-    SelectObject(mem_dc, old);
-    DeleteObject(dib);
-    DeleteDC(mem_dc);
-
-    std::this_thread::sleep_for(frame_interval());
   }
   if (screen_dc) ReleaseDC(nullptr, screen_dc);
 }

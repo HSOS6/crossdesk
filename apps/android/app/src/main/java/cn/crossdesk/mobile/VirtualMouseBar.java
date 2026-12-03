@@ -20,6 +20,8 @@ final class VirtualMouseBar extends FrameLayout {
     final FrameLayout dragHandle;
     private static final int LEFT=0,RIGHT=1,WHEEL=2,PAD=3,MIDDLE=4;
     private static final int BODY_X=32,BODY_Y=22;
+    // Vertical gap the pointer tip keeps above the bar while docked (RemoteVideoView.applyViewport).
+    final int pointerLift;
     private final RemoteMouseInput input;
     private final MobileUi ui;
     private final Face face;
@@ -32,6 +34,7 @@ final class VirtualMouseBar extends FrameLayout {
 
     VirtualMouseBar(MobileUi ui,RemoteMouseInput input){
         super(ui.context);this.ui=ui;this.input=input;
+        pointerLift=ui.dp(24);
         setMotionEventSplittingEnabled(true);setClipChildren(false);
         setContentDescription(L10n.tr("虚拟鼠标"));
         face=new Face(ui);addAt(face,BODY_X,BODY_Y,154,166);

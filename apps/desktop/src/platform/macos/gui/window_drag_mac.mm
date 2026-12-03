@@ -1,4 +1,6 @@
 #include "platform/window_drag.h"
+#include "platform/macos/input/keyboard/mac_fullscreen_shortcut.h"
+#include "platform/macos/input/mac_injected_event.h"
 
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -40,6 +42,13 @@ static void AnimateStreamWindowFrame(NSWindow* window, NSRect start,
 @property(nonatomic, copy) bool (^transitionChanged)(bool active);
 @property(nonatomic, readonly) BOOL transitioning;
 @property(nonatomic, readonly) BOOL animatingVideo;
+@property(nonatomic, readonly) std::uint64_t activationOrder;
+@property(nonatomic, readonly) BOOL fullscreenKeyDown;
+@property(nonatomic) NSPoint fileDropLocation;
+@property(nonatomic) BOOL hasFileDropLocation;
+- (void)recordActivation:(NSNotification*)notification;
+- (void)resetFullscreenKey:(NSNotification*)notification;
+- (void)installFullscreenShortcut:(std::function<bool()>)request forWindow:(NSWindow*)window;
 - (void)minimizeFullscreenWindow:(NSWindow*)window;
 - (CGFloat)videoInsetForContentSize:(NSSize)size inWindow:(NSWindow*)window;
 @end
@@ -56,6 +65,39 @@ static void AnimateStreamWindowFrame(NSWindow* window, NSRect start,
   // AppKit minimizes asynchronously after leaving the fullscreen Space.
   // Keep the request until the Dock restores this particular window.
   BOOL _minimizedFromFullscreen;
+  id _fullscreenKeyMonitor;
+  crossdesk::MacFullscreenShortcut _fullscreenShortcut;
+}
+
+- (void)installFullscreenShortcut:(std::function<bool()>)request forWindow:(NSWindow*)window {
+  // Slint's window events have no Globe modifier. Inspect this window's
+  // AppKit events before Winit converts them to text in view-only/fallback mode.
+  __weak NSWindow* weakWindow = window;
+  __weak CrossDeskStreamTransitionDelegate* weakDelegate = self;
+  _fullscreenKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp
+      handler:^NSEvent*(NSEvent* event) {
+        auto* delegate = weakDelegate;
+        if (!delegate || !weakWindow.isKeyWindow || event.window != weakWindow) return event;
+        CGEventRef cgEvent = event.CGEvent;
+        if (!cgEvent || CGEventGetIntegerValueField(cgEvent, kCGEventSourceUserData) ==
+                            crossdesk::kCrossDeskInjectedEvent) return event;
+        const bool down = event.type == NSEventTypeKeyDown;
+        return delegate->_fullscreenShortcut.Handle(event.keyCode, cgEvent, down, request) ? nil : event;
+      }];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resetFullscreenKey:)
+      name:NSWindowDidResignKeyNotification object:window];
+}
+
+- (BOOL)fullscreenKeyDown { return _fullscreenShortcut.InProgress(); }
+- (void)resetFullscreenKey:(NSNotification*)notification { _fullscreenShortcut = {}; }
+
+- (void)dealloc {
+  if (_fullscreenKeyMonitor) [NSEvent removeMonitor:_fullscreenKeyMonitor];
+}
+
+- (void)recordActivation:(NSNotification*)notification {
+  static std::uint64_t sequence = 0;
+  _activationOrder = ++sequence;
 }
 
 - (CGFloat)videoInsetForContentSize:(NSSize)size inWindow:(NSWindow*)window {
@@ -82,6 +124,14 @@ static void AnimateStreamWindowFrame(NSWindow* window, NSRect start,
 - (id)forwardingTargetForSelector:(SEL)selector {
   if ([self.backendDelegate respondsToSelector:selector]) return self.backendDelegate;
   return [super forwardingTargetForSelector:selector];
+}
+
+// Winit queues paths without a position. Preserve AppKit's release point
+// on this window even if the user moves the pointer before the queue drains.
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+  self.fileDropLocation = sender.draggingLocation;
+  self.hasFileDropLocation = YES;
+  return [(id<NSDraggingDestination>)self.backendDelegate performDragOperation:sender];
 }
 
 - (NSArray<NSWindow*>*)customWindowsToEnterFullScreenForWindow:(NSWindow*)window
@@ -475,7 +525,8 @@ bool IsGalleryWindowMaximized() {
 }
 
 bool ConfigureStreamWindowLiveResize(void *opaque_slint_view,
-                                     std::function<bool(bool)> transition_changed) {
+                                     std::function<bool(bool)> transition_changed,
+                                     std::function<bool()> request_fullscreen) {
   @autoreleasepool {
     NSView *slint_view = (__bridge NSView *)opaque_slint_view;
     NSWindow *window = slint_view.window;
@@ -490,8 +541,12 @@ bool ConfigureStreamWindowLiveResize(void *opaque_slint_view,
         objc_getAssociatedObject(window, &stream_transition_key);
     if (!delegate) {
       delegate = [[CrossDeskStreamTransitionDelegate alloc] init];
+      [delegate installFullscreenShortcut:std::move(request_fullscreen) forWindow:window];
       objc_setAssociatedObject(window, &stream_transition_key, delegate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
       NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+      [center addObserver:delegate selector:@selector(recordActivation:)
+                     name:NSWindowDidBecomeKeyNotification object:window];
+      if (window.isKeyWindow) [delegate recordActivation:nil];
       for (NSNotificationName name in @[NSWindowWillEnterFullScreenNotification,
                                         NSWindowWillExitFullScreenNotification]) {
         [center addObserver:delegate selector:@selector(willToggleFullscreen:) name:name object:window];
@@ -534,6 +589,12 @@ bool IsStreamWindowFullscreenTransitioning(void* opaque_view) {
   return delegate.transitioning;
 }
 
+bool IsStreamWindowFullscreenKeyDown(void* opaque_view) {
+  NSView* view = (__bridge NSView*)opaque_view;
+  auto* delegate = (CrossDeskStreamTransitionDelegate*)objc_getAssociatedObject(view.window, &stream_transition_key);
+  return delegate.fullscreenKeyDown;
+}
+
 float StreamWindowVideoTransitionInset(void* opaque_view, float width, float height,
                                       bool* transitioning) {
   NSView* view = (__bridge NSView*)opaque_view;
@@ -546,6 +607,28 @@ float StreamWindowVideoTransitionInset(void* opaque_view, float width, float hei
 bool IsStreamWindowActive(void *opaque_slint_view) {
   NSView *view = (__bridge NSView *)opaque_slint_view;
   return [NSApp isActive] && view.window.isKeyWindow;
+}
+
+std::uint64_t StreamWindowActivationOrder(void* opaque_view) {
+  NSView* view = (__bridge NSView*)opaque_view;
+  auto* delegate = (CrossDeskStreamTransitionDelegate*)
+      objc_getAssociatedObject(view.window, &stream_transition_key);
+  return delegate.activationOrder;
+}
+
+bool MacFileDropPosition(void* slint_view, float& x, float& y) {
+  NSView* view = (__bridge NSView*)slint_view;
+  if (!view.window) return false;
+  auto* delegate = (CrossDeskStreamTransitionDelegate*)
+      objc_getAssociatedObject(view.window, &stream_transition_key);
+  const NSPoint position = delegate.hasFileDropLocation ? delegate.fileDropLocation
+                                                      : view.window.mouseLocationOutsideOfEventStream;
+  const NSPoint local = [view convertPoint:position fromView:nil];
+  const NSRect bounds = view.bounds;
+  if (!NSPointInRect(local, bounds)) return false;
+  x = local.x - NSMinX(bounds);
+  y = view.isFlipped ? local.y - NSMinY(bounds) : NSMaxY(bounds) - local.y;
+  return true;
 }
 
 bool PlaceMacStreamControlPointer(void* slint_view, float pixel_x, float pixel_y) {

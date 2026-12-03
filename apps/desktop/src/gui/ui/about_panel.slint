@@ -29,7 +29,7 @@ export global AboutStrings {
     out property <string> notices: GalleryStrings.texts[133];
     out property <string> view-source: GalleryStrings.texts[134];
     out property <string> back: GalleryStrings.texts[135];
-    out property <string> special-sponsor: GalleryStrings.texts[212];
+    out property <string> special-sponsors: GalleryStrings.texts[212];
 }
 
 // Shared dialog frame: title (20/500) + one caption line, a status line, a
@@ -223,8 +223,6 @@ export component AboutNavigationRow inherits Rectangle {
     in property <bool> external: false;
     in property <bool> enabled: true;
     callback clicked;
-    out property <length> content-width: labels.x + labels.preferred-width + 36px
-        + (root.detail != "" ? detail-label.width + 12px : 0px);
     min-width: 0px;
     min-height: max(root.has-logo ? 56px : 44px, labels.preferred-height + 20px);
     background: !root.enabled ? transparent

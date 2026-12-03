@@ -39,6 +39,7 @@ final class NativeSession implements AutoCloseable {
         default void presence(JSONObject message) { }
         default void announcement(JSONObject message) { }
         default void announcementFailed(String requestId) { }
+        default void hostKeyChanged(String expected, String observed) { ended(L10n.tr("直连证书无效")); }
         default void passwordRejected() { ended(L10n.tr("远端密码错误")); }
     }
     // Serializes all peer creation/API calls/destruction, including across activities.
@@ -52,16 +53,25 @@ final class NativeSession implements AutoCloseable {
     private final boolean direct;
     private final String remote;
     private String password, identity = "";
+    String expectedKey = "", verifiedKey = "";
+    boolean savedCredential;
     private final int port;
     private long handle;
+    private boolean remoteUnresponsive;
+    void verifySignaling() {
+        execute(() -> { if (!closed && handle != 0) nVerifySignaling(handle); });
+    }
     private boolean signalReady, joining, started;
-    private volatile boolean connected, supportsTextInput;
+    private volatile boolean connected, supportsTextInput, supportsNativeTouch;
     private volatile boolean supportsPreview, supportsPreviewResolution, supportsPreviewBandwidth;
-    private volatile boolean supportsRelativeMouse,supportsTouch;
+    private volatile boolean supportsRelativeMouse;
     private final RemoteTouchRecovery touchRecovery=new RemoteTouchRecovery();
     private long touchRecoveryThrough;
     private volatile int touchDisplay;
     private volatile java.util.Set<String> systemOperations=java.util.Collections.emptySet();
+    // Checked on submission so releases queued before switching retain their RTC order.
+    boolean isViewOnly() { return viewOnly; }
+    void setViewOnly(boolean value) { viewOnly = value; }
     final RemotePrivacyScreen privacyScreen = new RemotePrivacyScreen();
     private int signalState;
     private volatile long signalGeneration;
@@ -244,7 +254,7 @@ final class NativeSession implements AutoCloseable {
     private void join(String deviceId) {
         if (handle == 0 || joining) return;
         joining = true;
-        if (!nConnect(handle, deviceId, remote, password)) fail(L10n.tr("无法发起远程连接"));
+        if (!nConnect(handle, deviceId, remote, password, expectedKey, savedCredential)) fail(L10n.tr("无法发起远程连接"));
         password = "";
     }
     // Called on arbitrary native callback threads; borrowed payloads were copied by JNI.
@@ -259,7 +269,10 @@ final class NativeSession implements AutoCloseable {
                     } else if (!identity.startsWith(value + "@")) identity = value;
                     publishSignaling(); return;
                 }
-                if (type == 6) { ui(() -> listener.clipboard(value)); return; }
+                if (type == 6) {
+                    if (!viewOnly) ui(() -> { if (!viewOnly) listener.clipboard(value); });
+                    return;
+                }
                 JSONObject event = new JSONObject(value);
                 if (type == 1) {
                     int status = event.getInt("status");
@@ -271,6 +284,7 @@ final class NativeSession implements AutoCloseable {
                         if (signalReady && remote.isEmpty()) main.removeCallbacks(timeout);
                         publishSignaling();
                     }
+                    if (connected) return; // ICE and media have an independent lifetime.
                     if (status == 6) fail(L10n.tr("服务器 TLS 证书校验失败"));
                     else if (status == 2) fail(L10n.tr("服务器登录失败，请检查服务器地址和网络"));
                     else if (status >= 3 && connected) {
@@ -279,10 +293,23 @@ final class NativeSession implements AutoCloseable {
                         // a live terminal or desktop just because WSS temporarily dropped.
                         ui(() -> listener.status(L10n.tr("信令暂时中断，正在恢复；远程会话保持中")));
                     } else if (!remote.isEmpty() && (status == 0 || status == 4)) ui(() -> listener.status(L10n.tr("正在连接信令服务器…")));
+                } else if (type == 11 && !connected && remote.equals(event.optString("transmission_id"))) {
+                    remoteUnresponsive = "REMOTE_UNRESPONSIVE".equals(event.optString("error_code"));
+                    if (!remoteUnresponsive) {
+                        String progress = "checking".equals(event.optString("status"))
+                            ? L10n.tr("正在确认设备状态…") : L10n.tr("正在建立远程连接");
+                        ui(() -> listener.status(progress));
+                    }
                 } else if (type == 2) {
                     int status = event.getInt("status");
+                    String detail = event.optString("detail");
+                    if (direct && detail.startsWith("HostKeyChanged:")) {
+                        ui(() -> { listener.hostKeyChanged(expectedKey,detail.substring(15)); close(); });
+                        return;
+                    }
                     if (status == 1) {
                         if (connected) return; // Repeated transport readiness is the same desktop session.
+                        verifiedKey = detail;
                         connected = true; main.removeCallbacks(timeout);
                         nReady(handle,toolOnly?null:resolutionStore.load(host,port,remote).toString().getBytes(StandardCharsets.UTF_8));
                         if(!toolOnly){audio = new AudioPlayer();audio.setEnabled(audioEnabled);}
@@ -295,7 +322,12 @@ final class NativeSession implements AutoCloseable {
                     else {
                         String[] reasons = {"", "", "", L10n.tr("连接已断开"), L10n.tr("连接失败"), L10n.tr("远端已关闭连接"),
                                 L10n.tr("远端密码错误"), L10n.tr("找不到该设备 ID"), L10n.tr("远端当前不可用")};
-                        if (direct && status == 4) fail(L10n.tr("IP 直连失败，请检查电脑的直连地址和网络。"));
+                        if (remoteUnresponsive && status == 8) fail(L10n.tr("对端未响应，请确认设备在线后重试。"));
+                        else if (direct && status == 4) {
+                            String[] lines = (detail.isEmpty() ? "IP 直连失败，请检查电脑的直连地址和网络。" : detail).split("\n");
+                            for (int i = 0; i < lines.length; i++) lines[i] = L10n.tr(lines[i]);
+                            fail(String.join("\n", lines));
+                        }
                         else fail(status >= 0 && status < reasons.length ? reasons[status] : L10n.tr("连接已结束"));
                     }
                 } else if (type == 4) {
@@ -327,12 +359,17 @@ final class NativeSession implements AutoCloseable {
                     JSONObject info=event.optJSONObject("host_info");
                     if(info!=null){
                         supportsTextInput=info.optBoolean("supports_text_input",false);
+                        supportsNativeTouch=info.optBoolean("supports_native_touch",false);
                         supportsRelativeMouse=info.optBoolean("supports_relative_mouse",false);
+                        // Keep the legacy extended-touch advertisement for old peers;
+                        // the merged wire prefers supports_native_touch.
                         Object touchVersion=info.opt("touch_input_version"),touchMaximum=info.opt("max_touch_contacts");
-                        boolean touchCap=Boolean.TRUE.equals(info.opt("supports_touch_input"))
+                        boolean legacyTouch=Boolean.TRUE.equals(info.opt("supports_touch_input"))
                             &&(touchVersion instanceof Integer||touchVersion instanceof Long)&&((Number)touchVersion).longValue()==1
                             &&(touchMaximum instanceof Integer||touchMaximum instanceof Long)&&((Number)touchMaximum).longValue()>=10;
-                        boolean lostTouch=supportsTouch&&!touchCap;supportsTouch=touchCap;touchRecovery.advertised(touchCap);
+                        boolean touchCap=supportsNativeTouch||legacyTouch;
+                        boolean lostTouch=touchRecovery.enabled()&&!touchCap;
+                        touchRecovery.advertised(touchCap);
                         if(lostTouch)touchFrame(touchDisplay,true,new JSONArray());
                         supportsPreview=info.optBoolean("supports_deskhub_preview",false);
                         supportsPreviewResolution=info.optBoolean("supports_deskhub_resolution",false);
@@ -497,10 +534,10 @@ final class NativeSession implements AutoCloseable {
         execute(()->{if(connected&&!nVideoSettings(handle,settings.quality,settings.frameRate,settings.preference,requestId))ui(()->listener.data(settings.status(requestId,false)));});
     }
     void displayResolution(RemoteDisplayResolutions.Request request){
-        execute(()->{if(!connected||!nDisplayResolution(handle,request.displayId,request.displayKey,request.mode.width,request.mode.height,request.id))ui(()->listener.displayResolutionFailed(request.id));});
+        execute(()->{if(viewOnly||!connected||!nDisplayResolution(handle,request.displayId,request.displayKey,request.mode.width,request.mode.height,request.id))ui(()->listener.displayResolutionFailed(request.id));});
     }
-    void rememberDisplayResolution(String displayKey,RemoteDisplayResolutions.Mode mode){
-        if(!closed&&connected)resolutionStore.remember(host,port,remote,displayKey,mode);
+    void rememberDisplayResolution(RemoteDisplayResolutions.Display display){
+        if(!closed&&connected)resolutionStore.remember(host,port,remote,display);
     }
     void announcementRequest(JSONObject request,String requestId){
         byte[] bytes=request.toString().getBytes(StandardCharsets.UTF_8);
@@ -520,7 +557,14 @@ final class NativeSession implements AutoCloseable {
     }
     void surface(Surface value) { execute(() -> { surface = value; if (handle != 0) nSurface(handle, value); }); }
     void pointer(float x, float y, int flag, int wheel) { execute(() -> { boolean release=flag==2||flag==4||flag==6; if (connected && (!viewOnly || release)) nPointer(handle, x, y, flag, wheel); }); }
-    boolean supportsTouchInput(){return supportsTouch;}
+    void pointerRelative(int flag, float dx, float dy, int wheel) {
+        if (viewOnly) return;
+        execute(() -> {
+            if (connected && supportsRelativeMouse) nPointerRelative(handle, flag, dx, dy, wheel);
+        });
+    }
+    static native String gameLayout(byte[] request);
+    boolean supportsNativeTouch() { return supportsNativeTouch; }
     boolean touchRecoveryPending(){return touchRecovery.pending();}
     long touchGeneration(){return touchRecovery.generation();}
     /** Copies a complete frame before crossing the ordered RTC executor. */
@@ -551,7 +595,7 @@ final class NativeSession implements AutoCloseable {
                 if(!connected||touchRecovery.pending()||generation!=touchRecovery.generation())return;
                 // A transition may have happened after enqueue. Replace a stale
                 // input frame with release, never strand an accepted DOWN.
-                boolean release=cancel||!supportsTouch||viewOnly;
+                boolean release=cancel||!supportsNativeTouch||viewOnly;
                 byte[] payload=release?"[]".getBytes(StandardCharsets.UTF_8):bytes;
                 if(!nTouchFrame(handle,displayId,release,payload))fail(L10n.tr("触控帧发送失败，连接已停止，请重新连接"));
             });return true;
@@ -562,6 +606,17 @@ final class NativeSession implements AutoCloseable {
         if(dx < -32767 || dx > 32767 || dy < -32767 || dy > 32767 || flag < 0 || flag > 8 || wheel < -120 || wheel > 120)return;
         execute(()->{boolean release=flag==2||flag==4||flag==6;
             if(connected&&(supportsRelativeMouse||release)&&(!viewOnly||release))nRelativePointer(handle,dx,dy,flag,wheel);
+        });
+    }
+    void touch(float[] points) {
+        if (viewOnly) return;
+        execute(() -> { if (connected && supportsNativeTouch) nTouch(handle, touchDisplay, points); });
+    }
+    void gameInput(int control, float x, float y, int binding) {
+        if (viewOnly) return;
+        execute(() -> {
+            if (connected && (control != 2 || supportsRelativeMouse))
+                nGameInput(handle, control, x, y, binding, supportsRelativeMouse);
         });
     }
     void key(int code, boolean down) { execute(() -> { if (connected && (!viewOnly || !down)) nKey(handle, code, down); }); }
@@ -577,10 +632,23 @@ final class NativeSession implements AutoCloseable {
             finally{nKey(handle,code,false);for(int i=keys.length-1;i>=0;i--)nKey(handle,keys[i],false);}
         });
     }
+    void chord(int code, int[] addedModifiers, boolean releaseKey) {
+        if (viewOnly || closed || !connected) return;
+        execute(() -> {
+            if (!connected) return;
+            try {
+                for (int modifier : addedModifiers) nKey(handle, modifier, true);
+                nKey(handle, code, true);
+            } finally {
+                if (releaseKey) nKey(handle, code, false);
+                for (int i = addedModifiers.length - 1; i >= 0; i--) nKey(handle, addedModifiers[i], false);
+            }
+        });
+    }
     boolean textEdit(int deletions,String text) {
         byte[] bytes=text.getBytes(StandardCharsets.UTF_8);
         boolean unicode=supportsTextInput;
-        if(closed||!connected||viewOnly||deletions<0||deletions>4096||bytes.length>16*1024||text.indexOf('\0')>=0)return false;
+        if(viewOnly||closed||!connected||deletions<0||deletions>4096||bytes.length>16*1024||text.indexOf('\0')>=0)return false;
         if(!unicode)for(char ch:text.toCharArray())if(KeyMap.ascii(ch)==0)return false;
         // Validate the entire edit before deleting anything. One RTC task preserves order.
         execute(()->{
@@ -611,12 +679,12 @@ final class NativeSession implements AutoCloseable {
                 execute(()->{if(connected)nControl(handle,2,value);});return;
             }
         }
-        execute(() -> { if (connected && (!viewOnly || type==4)){nControl(handle, type, value);if(type==4)networkStatistics.resetVideo();} });
+        execute(() -> { if (connected && (!viewOnly || type==4)){nControl(handle, type, value);if(type==4){touchDisplay=value;networkStatistics.resetVideo();}} });
     }
     void lockPrivacy() { if(!viewOnly)sendPrivacy(true); }
     void togglePrivacy() { if(!viewOnly)sendPrivacy(false); }
     private void sendPrivacy(boolean lock) {
-        if(closed||!connected)return;
+        if (viewOnly || closed || !connected) return;
         boolean enable=!privacyScreen.active();
         long request=privacyScreen.begin(android.os.SystemClock.elapsedRealtime(),lock);
         if(request<0)return;
@@ -674,12 +742,16 @@ final class NativeSession implements AutoCloseable {
     private static native String nGenerateTrustKey();
     private static native String nTrustInfo(String seed, String deviceId);
     static native String directEndpoint(String input);
-    private static native boolean nConnect(long handle, String identity, String remote, String password);
+    static native boolean isDomainEndpoint(String input);
+    private static native boolean nConnect(long handle, String identity, String remote, String password, String expectedKey, boolean saved);
     private static native void nReady(long handle,byte[] displayResolutions);
+    private static native void nTouch(long handle, int display, float[] points);
     private static native void nPointer(long handle, float x, float y, int flag, int wheel);
     private static native void nRelativePointer(long handle,int dx,int dy,int flag,int wheel);
     private static native boolean nTouchFrame(long handle,int displayId,boolean cancel,byte[] contacts);
     private static native long nTouchBarrier(long handle,int displayId);
+    private static native void nGameInput(long handle, int control, float x, float y, int binding, boolean relative);
+    private static native void nPointerRelative(long handle,int flag,float dx,float dy,int wheel);
     private static native void nKey(long handle, int code, boolean down);
     private static native void nText(long handle,byte[] text);
     private static native void nControl(long handle, int type, int value);
@@ -695,5 +767,6 @@ final class NativeSession implements AutoCloseable {
     private static native boolean nSendFile(long handle,String path,byte[] name);
     private static native boolean nPumpFiles(long handle);
     private static native void nSurface(long handle, Surface surface);
+    private static native void nVerifySignaling(long handle);
     private static native void nDestroy(long handle);
 }

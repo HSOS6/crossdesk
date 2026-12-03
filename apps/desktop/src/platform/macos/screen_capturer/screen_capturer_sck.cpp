@@ -32,6 +32,10 @@ int ScreenCapturerSck::Init(const int fps, cb_desktop_data cb) {
   return 0;
 }
 
+void ScreenCapturerSck::SetCaptureFrameRate(int fps) {
+  if (screen_capturer_sck_impl_) screen_capturer_sck_impl_->SetCaptureFrameRate(fps);
+}
+
 int ScreenCapturerSck::Destroy() {
   if (screen_capturer_sck_impl_) {
     screen_capturer_sck_impl_->Destroy();
@@ -89,6 +93,10 @@ std::vector<DisplayInfo> ScreenCapturerSck::GetDisplayInfoList() {
   }
 
   return std::vector<DisplayInfo>();
+}
+
+bool ScreenCapturerSck::RefreshIdleDisplays(const std::function<bool(size_t)>& accept) {
+  return screen_capturer_sck_impl_ && screen_capturer_sck_impl_->RefreshIdleDisplays(accept);
 }
 
 void ScreenCapturerSck::OnFrame() {}

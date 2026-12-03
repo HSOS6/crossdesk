@@ -14,7 +14,7 @@
 #include <optional>
 
 namespace crossdesk {
-// Versioned independently from the interactive 30/60 FPS video settings.
+// Versioned independently from the interactive video settings.
 struct PreviewSubscription {
   uint32_t request_id = 0;
   int fps =

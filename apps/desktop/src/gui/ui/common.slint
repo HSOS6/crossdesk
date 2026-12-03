@@ -122,6 +122,7 @@ export global FontAwesomeIcons {
     out property <string> arrow-up-right-from-square: "\u{f35d}";
     out property <string> bars: "\u{f0c9}";
     out property <string> check: "\u{f00c}";
+    out property <string> clipboard: "\u{f328}";
     out property <string> circle-arrow-up: "\u{f0aa}";
     out property <string> code: "\u{f121}";
     out property <string> compress: "\u{f066}";
@@ -133,8 +134,10 @@ export global FontAwesomeIcons {
     out property <string> eye-slash: "\u{f070}";
     out property <string> file-lines: "\u{f15c}";
     out property <string> folder-open: "\u{f07c}";
+    out property <string> hourglass-half: "\u{f252}";
     out property <string> keyboard: "\u{f11c}";
     out property <string> layer-group: "\u{f5fd}";
+    out property <string> microphone: "\u{f130}";
     out property <string> minus: "\u{f068}";
     out property <string> pen: "\u{f304}";
     out property <string> rotate: "\u{f2f1}";
@@ -503,7 +506,12 @@ export component SecondaryButton inherits FlatSurface {
 
 export component CompactComboBox inherits FlatSurface {
     in property <[string]> model;
-    in property <length> maximum-popup-height: root.model.length * 28px + 8px;
+    in property <[bool]> enabled-options;
+    pure function option-enabled(index: int) -> bool {
+        return root.enabled-options.length == 0
+            || (index >= 0 && index < root.enabled-options.length && root.enabled-options[index]);
+    }
+in property <length> maximum-popup-height: root.model.length * 28px + 8px;
     in-out property <int> current-index: 0;
     in property <bool> enabled: true;
     in property <bool> subtle: false;
@@ -554,7 +562,7 @@ export component CompactComboBox inherits FlatSurface {
         width: parent.width - self.x - (root.show-arrow ? 26px : self.x);
         height: parent.height;
         text: root.model[root.current-index];
-        color: !root.enabled ? Theme.ink-subtle : Theme.ink;
+        color: !root.enabled || !root.option-enabled(root.current-index) ? Theme.ink-subtle : Theme.ink;
         font-family: Theme.font;
         font-size: root.subtle ? Theme.text-caption : Theme.text-body;
         overflow: elide;
@@ -621,16 +629,21 @@ export component CompactComboBox inherits FlatSurface {
                 viewport-width: self.width;
                 viewport-height: root.model.length * 28px;
                 for choice[index] in root.model: Rectangle {
+                    property <bool> selectable: root.enabled && root.option-enabled(index);
+                    accessible-role: list-item;
+                    accessible-label: choice;
+                    accessible-enabled: self.selectable;
+                    accessible-action-default => { option-touch.clicked(); }
                     y: index * 28px;
                     width: parent.width;
                     height: 28px;
                     border-radius: UiRadius.small;
-                    background: index == root.current-index
+                    background: !self.selectable ? transparent : index == root.current-index
                         ? (option-touch.pressed ? Theme.wash-press : Theme.wash-selected)
                         : option-touch.pressed ? Theme.wash-press : option-touch.has-hover ? Theme.wash-hover : transparent;
                     Text {
                         x: 8px; width: parent.width - 32px; height: parent.height; text: choice;
-                        color: index == root.current-index ? Theme.accent : Theme.ink;
+                        color: !parent.selectable ? Theme.ink-subtle : index == root.current-index ? Theme.accent : Theme.ink;
                         font-family: Theme.font;
                         font-weight: index == root.current-index ? 500 : 400;
                         font-size: root.subtle ? Theme.text-caption : Theme.text-body;
@@ -638,22 +651,21 @@ export component CompactComboBox inherits FlatSurface {
                     }
                     if index == root.current-index: Text {
                         x: parent.width - 22px; width: 14px; height: parent.height;
-                        text: FontAwesomeIcons.check; color: Theme.accent;
+                        text: FontAwesomeIcons.check; color: parent.selectable ? Theme.accent : Theme.ink-subtle;
                         font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 10px;
                         horizontal-alignment: center; vertical-alignment: center;
                         accessible-role: none;
                     }
                     option-touch := TouchArea {
-                        enabled: root.enabled;
-                        mouse-cursor: pointer;
+                        enabled: parent.selectable;
+                        mouse-cursor: self.enabled ? pointer : default;
                         clicked => {
+                            if !self.enabled || index < 0 || index >= root.model.length { return; }
                             popup-open-timer.running = false;
                             root.popup-animation-enabled = false;
                             root.popup-progress = 0.0;
-                            if root.enabled && index >= 0 && index < root.model.length {
-                                root.current-index = index;
-                                root.selected(index);
-                            }
+                            root.current-index = index;
+                            root.selected(index);
                             combo-popup.close();
                         }
                     }

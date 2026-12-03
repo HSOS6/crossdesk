@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <optional>
 
 #include "config_center.h"
@@ -25,22 +26,23 @@ std::optional<bool> Boolean(const std::string& value) {
   return std::nullopt;
 }
 const char* OnOff(bool value) { return value ? "on" : "off"; }
-const char* languages[] = {"zh-CN", "en-US", "ru-RU", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "system"};
-const char* codecs[] = {"h264", "av1", "h265"};
+const char* languages[] = {"zh-CN", "en-US", "ru-RU", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "system", "tr", "he"};
+const char* codecs[] = {"h264/h265", "av1"};
 const char* turn_modes[] = {"off", "auto", "udp", "tcp"};
 }  // namespace
 
 std::vector<ConsoleSetting> GetConsoleSettings(const ConfigCenter& config) {
-  const auto language = std::clamp(static_cast<int>(config.GetLanguage()), 0, 10);
+  const auto language = ConfigCenter::LanguageSettingValue(config.GetLanguage());
   const auto turn = std::clamp(static_cast<int>(config.GetTurnMode()), 0, 3);
   return {
-      {"language", "console_setting_language", languages[language], "system / zh-CN / en-US / ru-RU / zh-Hant / ja / ko / de / fr / es / pt-BR"},
-      {"codec", "console_setting_codec", codecs[static_cast<int>(config.GetVideoEncodeFormat())], "h264 / av1 / h265"},
+      {"language", "console_setting_language", languages[language], "system / zh-CN / en-US / ru-RU / zh-Hant / ja / ko / de / fr / es / pt-BR / tr / he"},
+      {"codec", "console_setting_codec", codecs[static_cast<int>(config.GetVideoEncodeFormat())], "h264/h265 / av1"},
       {"turn", "console_setting_turn", turn_modes[turn], "off / auto / udp / tcp"},
       {"self_hosted", "console_setting_self_hosted", OnOff(config.IsSelfHosted()), "on / off"},
       {"server_host", "console_setting_host", config.GetSignalServerHost(), "example.com"},
       {"server_port", "console_setting_port", std::to_string(config.GetSignalServerPort()), "1..65535"},
       {"privacy", "console_setting_privacy", OnOff(config.IsEnablePrivacyScreen()), "on / off"},
+      {"mute_local_audio", "mute_local_audio", OnOff(config.IsMuteLocalAudio()), "on / off"},
       {"lock_on_disconnect", "lock_on_disconnect", OnOff(config.IsLockOnDisconnect()), "on / off"},
       {"file_path", "console_setting_files", config.GetFileTransferSavePath().empty() ? "default" : config.GetFileTransferSavePath(), "/path/to/directory / default"},
       {"autostart", "console_setting_autostart", OnOff(config.IsEnableAutostart()), "on / off"},
@@ -68,21 +70,25 @@ SettingResult ApplyConsoleSetting(ConfigCenter& config, const std::string& key,
   std::string canonical = input;
   std::function<int()> save;
   if (key == "language") {
-    int language = value == "zh-cn" || value == "zh" || value == "0" ? 0
-                  : value == "en-us" || value == "en" || value == "1" ? 1
-                  : value == "ru-ru" || value == "ru" || value == "2" ? 2 : -1;
+    // iw הוא הקוד הישן לעברית, ועדיין מופיע בחלק מהמערכות.
+    int language = value == "zh" ? 0 : value == "en" ? 1 : value == "ru" ? 2
+                 : value == "iw" || value == "he-il" ? 12 : -1;
     if (language < 0) {
-      for (int i = 0; i <= 10; ++i)
-        if (value == Lower(languages[i]) || value == std::to_string(i)) language = i;
+      for (int i = 0; i < static_cast<int>(std::size(languages)); ++i) {
+        if (value == Lower(languages[i]) || value == std::to_string(i)) {
+          language = i;
+          break;
+        }
+      }
     }
     if (language < 0) return result;
     canonical = languages[language];
-    save = [&config, language] { return config.SetLanguage(static_cast<ConfigCenter::LANGUAGE>(language)); };
+    save = [&config, language] { return config.SetLanguage(ConfigCenter::LanguageFromSetting(language)); };
   } else if (key == "codec") {
-    const auto found = std::find(std::begin(codecs), std::end(codecs), value);
+    canonical = (value == "h264" || value == "h265") ? codecs[0] : value;
+    const auto found = std::find(std::begin(codecs), std::end(codecs), canonical);
     if (found == std::end(codecs)) return result;
-    canonical = value;
-    const auto codec = static_cast<MiniRtcVideoCodec>(found - std::begin(codecs));
+    const auto codec = static_cast<ConfigCenter::VIDEO_ENCODE_FORMAT>(found - std::begin(codecs));
     save = [&config, codec] { return config.SetVideoEncodeFormat(codec); };
   } else if (key == "turn") {
     const auto found = std::find(std::begin(turn_modes), std::end(turn_modes), value);
@@ -129,6 +135,8 @@ SettingResult ApplyConsoleSetting(ConfigCenter& config, const std::string& key,
       save = [&config, enabled] { return config.SetPrivacyScreen(enabled); };
       effect = SettingEffect::next_connection;
       message = "console_settings_next_connection";
+    } else if (key == "mute_local_audio") {
+      save = [&config, enabled] { return config.SetMuteLocalAudio(enabled); };
     } else if (key == "lock_on_disconnect") {
       save = [&config, enabled] { return config.SetLockOnDisconnect(enabled); };
     } else if (key == "autostart") {

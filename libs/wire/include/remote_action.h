@@ -37,8 +37,16 @@ enum ControlType {
   video_codec_status = 14,
   display_resolution = 15,
   display_resolution_status = 16,
-  relative_mouse = 17,
-  touch = 18,
+  touch_frame = 17,
+  microphone_request = 18,
+  microphone_status = 19,
+  relative_mouse = 20,
+};
+
+enum class MicrophoneState { off, ready, busy, unavailable };
+struct MicrophoneControl {
+  uint32_t request_id;
+  MicrophoneState state;
 };
 
 enum MouseFlag {
@@ -56,11 +64,28 @@ enum MouseFlag {
 enum KeyFlag { key_down = 0, key_up };
 enum ServiceCommandFlag { send_sas = 0, lock_workstation };
 
+// Largest relative displacement accepted from one packet, in host pixels.
+inline constexpr float kMaxRelativeMouseDelta = 10000.0f;
+
+// stationary is used only in reconstructed host frames.
+enum class TouchPhase { down, move, up, cancel, stationary };
+inline constexpr int kMaxTouchContacts = 10;
+struct TouchContact {
+  int id;
+  TouchPhase phase;
+  float x, y;  // Normalized within the selected display.
+};
+
 struct Mouse {
   float x;
   float y;
   int s;
   MouseFlag flag;
+  // Position-free packet: the host must not warp the pointer to (x, y).
+  bool relative;
+  // Displacement in host display pixels, read when relative && flag == move.
+  float dx;
+  float dy;
 };
 
 // Version 1 carries physical relative deltas, never normalized coordinates.
@@ -75,27 +100,6 @@ inline bool ValidRelativeMouse(const RelativeMouse& value) {
          value.dy >= -32767 && value.dy <= 32767 &&
          value.s >= -120 && value.s <= 120 &&
          value.flag >= MouseFlag::move && value.flag <= MouseFlag::wheel_horizontal;
-}
-
-enum class TouchPhase { down = 0, update = 1, up = 2 };
-struct TouchContact { int id; int x; int y; TouchPhase phase; };
-struct TouchFrame {
-  uint32_t seq = 0;
-  int display_id = 0;
-  bool cancel = false;
-  std::vector<TouchContact> contacts;
-};
-inline bool ValidTouchFrame(const TouchFrame& value) {
-  if (!value.seq || value.display_id < 0 || value.display_id > 7 ||
-      value.contacts.size() > 10 || (value.cancel ? !value.contacts.empty() : value.contacts.empty())) return false;
-  uint32_t ids = 0;
-  for (const auto& contact : value.contacts) {
-    if (contact.id < 0 || contact.id > 31 || contact.x < 0 || contact.x > 65535 ||
-        contact.y < 0 || contact.y > 65535 || contact.phase < TouchPhase::down || contact.phase > TouchPhase::up ||
-        (ids & (uint32_t(1) << contact.id))) return false;
-    ids |= uint32_t(1) << contact.id;
-  }
-  return true;
 }
 
 struct Key {
@@ -180,12 +184,13 @@ struct HostInfo {
   // Optional capability; absent in legacy desktop and web host information.
   bool supports_privacy_screen;
   bool supports_video_settings;
+  bool supports_microphone;
   // Optional capability; missing/false means 30/60 FPS only.
   bool supports_high_frame_rate;
-  bool supports_relative_mouse;
-  bool supports_touch_input;
   bool supports_video_codec_status;
   bool supports_text_input;
+  bool supports_relative_mouse;
+  bool supports_native_touch;
   bool supports_deskhub_preview;
   bool supports_deskhub_resolution;
   bool supports_deskhub_fps15;
@@ -226,7 +231,7 @@ struct PrivacyStatus {
 
 struct VideoSettings {
   int quality;     // 0: low, 1: medium, 2: high
-  int frame_rate;  // One of kVideoFrameRates
+  int frame_rate;  // One of kVideoFrameRates.
   int preference;  // 0: frame rate, 1: quality, 2: balanced
   uint32_t request_id;
   bool accepted;  // Only meaningful in video_settings_status.
@@ -254,6 +259,7 @@ struct RemoteAction {
     CursorState cs;
     HostInfo i;
     bool a;
+    MicrophoneControl microphone;
     int d;
     ServiceStatus ss;
     ServiceCommand c;
@@ -263,9 +269,14 @@ struct RemoteAction {
     VideoCodecStatus vcs;
   };
 
+  // Optional order of pointer events across the motion and reliable streams.
+  uint64_t pointer_sequence = 0;
+
   // Committed UTF-8 text. Kept outside the POD union for automatic ownership.
   std::string text;
-  TouchFrame touch;
+  // Changed contacts in one sampling frame. An empty frame cancels the gesture.
+  std::vector<TouchContact> contacts;
+  int touch_display = 0;
   // Local queue metadata only; never serialized or accepted from the wire.
   uint64_t local_transport_epoch = 0;
   // Optional host information extension, also returned with resolution status.
@@ -306,6 +317,9 @@ RemoteAction MakeHostInformation(const std::string& host_name,
                                  bool supports_privacy_screen,
                                  const std::string& app_version = {},
                                  HostPlatform platform = HostPlatform::Unknown);
+
+// True only on hosts whose mouse controller injects position-free packets.
+bool HostSupportsRelativeMouse();
 
 }  // namespace crossdesk
 

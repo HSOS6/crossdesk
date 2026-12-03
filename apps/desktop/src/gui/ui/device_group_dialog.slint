@@ -2,8 +2,10 @@
 //
 // Scrim behind, one Floating at level 3, 28px option rows on hairlines, one
 // 32px field, and exactly two actions (outline cancel + one filled confirm).
+// Custom rows also carry inline rename and delete buttons.
 import { Theme } from "ui_theme.slint";
 import { Scrim, Floating, Divider, Heading, Body, Check, Field, Btn, BtnOutline } from "primitives.slint";
+import { FontAwesomeIcons, ControlStyle, IconButton } from "common.slint";
 import { GalleryStrings } from "device_strings.slint";
 import { ScrollView } from "std-widgets.slint";
 
@@ -15,17 +17,22 @@ export struct DeviceGroupOption {
 export component DeviceGroupDialog inherits Rectangle {
     in property <string> device-name;
     in property <string> device-id;
+    in property <string> subtitle;
     in property <[DeviceGroupOption]> options;
     in property <string> error;
+    in property <bool> editing-enabled: true;
     in-out property <string> new-group;
     callback toggle-group(string);
+    callback rename-group(string);
+    callback delete-group(string);
     callback save(string);
     callback cancel();
 
     private property <length> row-height: Theme.control-height;
     private property <length> list-height: min(5, max(1, root.options.length)) * root.row-height;
-    private property <length> field-y: 104px + root.list-height + Theme.space-3;
+    private property <length> field-y: 120px + root.list-height + Theme.space-3;
     private property <length> error-y: root.field-y + Theme.field-height + Theme.space-2;
+    private property <length> scrollbar-gutter: root.options.length > 5 ? 14px : 0px;
 
     background: transparent;
     Scrim {
@@ -40,7 +47,7 @@ export component DeviceGroupDialog inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(420px, parent.width - 48px);
-        height: 228px + root.list-height;
+        height: 244px + root.list-height;
         TouchArea {}
 
         Heading {
@@ -60,6 +67,17 @@ export component DeviceGroupDialog inherits Rectangle {
             x: Theme.space-5; y: 70px;
             width: parent.width - Theme.space-5 * 2;
             height: 16px;
+            text: root.subtitle;
+            color: Theme.ink-muted;
+            font-family: Theme.font;
+            font-size: Theme.text-caption;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: Theme.space-5; y: 88px;
+            width: parent.width - Theme.space-5 * 2;
+            height: 16px;
             text: root.device-id;
             color: Theme.ink-muted;
             font-family: Theme.font-mono;
@@ -68,11 +86,11 @@ export component DeviceGroupDialog inherits Rectangle {
             overflow: elide;
         }
         Divider {
-            x: Theme.space-5; y: 94px;
+            x: Theme.space-5; y: 110px;
             width: parent.width - Theme.space-5 * 2;
         }
         group-list := Rectangle {
-            x: Theme.space-5; y: 104px;
+            x: Theme.space-5; y: 120px;
             width: parent.width - Theme.space-5 * 2;
             height: root.list-height;
             background: Theme.surface-sunken;
@@ -82,12 +100,15 @@ export component DeviceGroupDialog inherits Rectangle {
                 x: 1px; y: 1px;
                 width: parent.width - 2px;
                 height: parent.height - 2px;
-                viewport-width: self.width;
+                viewport-width: self.visible-width;
                 horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: as-needed;
                 VerticalLayout {
+                    width: max(0px, parent.visible-width - root.scrollbar-gutter);
                     spacing: 0px;
                     for option[index] in root.options: Rectangle {
-                        private property <bool> marked: option.selected && (option.name != "" || root.new-group == "");
+                        private property <bool> custom: option.name != "";
+                        private property <bool> marked: option.selected && (self.custom || root.new-group == "");
                         height: root.row-height;
                         background: self.marked
                             ? (row-touch.pressed ? Theme.wash-press : Theme.wash-selected)
@@ -104,7 +125,7 @@ export component DeviceGroupDialog inherits Rectangle {
                         }
                         Body {
                             x: Theme.space-2 + 22px;
-                            width: parent.width - self.x - Theme.space-2;
+                            width: max(0px, parent.width - self.x - (parent.custom ? 50px : Theme.space-2));
                             height: parent.height;
                             text: option.name == "" ? GalleryStrings.texts[31] : option.name;
                             font-weight: parent.marked ? 500 : 400;
@@ -113,6 +134,28 @@ export component DeviceGroupDialog inherits Rectangle {
                         row-touch := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.toggle-group(option.name); }
+                        }
+                        if self.custom: IconButton {
+                            x: parent.width - 50px;
+                            y: (parent.height - self.height) / 2;
+                            width: 24px; height: 24px;
+                            icon: FontAwesomeIcons.pen; icon-size: 11px;
+                            hover-background: parent.marked ? ControlStyle.selected-pressed : ControlStyle.hover;
+                            pressed-background: parent.marked ? ControlStyle.selected : ControlStyle.pressed;
+                            accessible-role: button;
+                            accessible-label: GalleryStrings.texts[220] + " " + option.name;
+                            accessible-action-default => { self.clicked(); }
+                            clicked => { let target = option.name; root.rename-group(target); }
+                        }
+                        if self.custom: IconButton {
+                            x: parent.width - self.width;
+                            y: (parent.height - self.height) / 2;
+                            width: 24px; height: 24px;
+                            icon: FontAwesomeIcons.trash-can; icon-size: 11px; danger: true;
+                            accessible-role: button;
+                            accessible-label: GalleryStrings.texts[217] + " " + option.name;
+                            accessible-action-default => { self.clicked(); }
+                            clicked => { let target = option.name; root.delete-group(target); }
                         }
                     }
                 }
@@ -124,6 +167,8 @@ export component DeviceGroupDialog inherits Rectangle {
             height: Theme.field-height;
             text <=> root.new-group;
             placeholder: GalleryStrings.texts[32];
+            enabled: root.editing-enabled;
+            submitted => { root.save(root.new-group); }
         }
         if root.error != "": Text {
             x: Theme.space-5; y: root.error-y;

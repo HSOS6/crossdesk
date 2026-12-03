@@ -8,6 +8,7 @@
 #define _CLIPBOARD_CONTROLLER_H_
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -39,18 +40,23 @@ public:
   void SetEventType(uint32_t event_type);
   uint32_t event_type() const;
 
-  void Initialize();
+  void Initialize(bool sync_enabled);
+  // UI thread. Resume from the current OS clipboard without publishing it.
+  void SetSyncEnabled(bool enabled);
+  void SetDeviceSyncEnabled(const std::string& device, bool enabled);
   void Shutdown();
   void QueueRemoteText(const char* data, size_t size,
                        const std::string& remote_id = {},
-                       std::function<void(bool)> complete = {},
                        std::function<bool()> allowed = {});
   void ApplyPendingRemoteText();
-  bool QueueRead(std::function<void(std::optional<std::string>)> complete);
-  void HandleLocalUpdate(bool external_event = false);
+  // UI thread only. Write to the OS clipboard without broadcasting to peers.
+  bool SetLocalTextWithoutSync(std::string text);
+  enum class LocalUpdate { Poll, Check, ExternalChange };
+  void HandleLocalUpdate(LocalUpdate update = LocalUpdate::Check);
   void ReceiveWeb(const char* data, size_t size, const std::string& remote_id,
                    PeerEventHandler* source);
   void ForgetWeb(const std::string& remote_id);
+  void RevokeSessionFileOffers(const std::string& remote_id);
   void SetFileSupport(const std::string& remote_id, PeerEventHandler* source, bool supported);
   void ReceiveFiles(const char* data, size_t size, const std::string& remote_id,
                     PeerEventHandler* source);
@@ -72,16 +78,26 @@ private:
   void ApplyPendingFiles();
   void StopFiles();
   void ClearFileOffer();
+  void RevokeFileOffers();
   void ApplyPendingWrite();
+  bool TryQueueRemoteText(uint64_t generation, const char* data, size_t size,
+                          const std::string& remote_id, std::function<void(bool)> complete,
+                          std::function<bool()> allowed);
+  bool QueueRead(uint64_t generation, std::function<void(std::optional<std::string>)> complete);
   bool WebSessionActive(const std::string& remote_id,
                          const std::shared_ptr<WebSession>& session);
   int SendToController(const std::string& remote_id, const std::string& text);
   int SendToPeers(const std::string &text);
   void SendDeferredLocalText();
+  bool HasLocalRecipient();
 
   GuiRuntime &owner_;
   uint32_t event_type_ = 0;
   std::atomic<bool> events_enabled_{false};
+  // Zero disables content. A fresh generation on resume rejects callbacks that
+  // started before a pause, including a pause followed immediately by resume.
+  std::atomic<uint64_t> sync_generation_{0};
+  uint64_t next_sync_generation_ = 0;  // UI thread only
   std::mutex pending_mutex_;
   std::deque<std::function<void(std::optional<std::string>)>> pending_reads_;
   std::optional<std::string> pending_remote_text_;
@@ -100,7 +116,9 @@ private:
   std::unordered_map<std::string, std::shared_ptr<FileSession>> file_sessions_;
   std::atomic<uint64_t> clipboard_revision_{0};
   std::vector<std::string> last_files_;
-  uint64_t last_files_change_ = 0;
+  // No sample until the first eligible peer establishes a local baseline.
+  std::optional<uint64_t> sampled_change_;
+  std::chrono::steady_clock::time_point next_poll_{};
   bool local_files_ = false;
   std::weak_ptr<gui_detail::RemoteSession> deferred_file_session_;
   struct PendingFiles {

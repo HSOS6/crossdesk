@@ -639,33 +639,7 @@ jobs:
       - name: List release files
         run: ls -lh release/
 
-      - name: Upload artifacts to server
-        uses: burnett01/rsync-deployments@5.2
-        with:
-          switches: -avzr --progress
-          path: release/*
-          remote_path: /var/www/html/downloads/
-          remote_host: ${{ secrets.SERVER_HOST }}
-          remote_user: ${{ secrets.SERVER_USER }}
-          remote_key: ${{ secrets.SERVER_KEY }}
-
-      - name: Download current version.json
-        run: |
-          curl --fail --silent --show-error --retry 3 --max-time 30 \
-            -H 'Cache-Control: no-cache' \
-            https://raw.githubusercontent.com/HSOS6/crossdesk/main/version.json -o current-version.json
-
-      - name: Verify public downloads and generate version.json for all platforms
-        env:
-          RELEASE_TAG: ${{ needs.prepare-version.outputs.version }}
-          CROSSDESK_UPDATE_PRIVATE_KEY: ${{ secrets.CROSSDESK_UPDATE_PRIVATE_KEY }}
-        run: |
-          python3 .github/scripts/update_version_manifest.py \
-            --current current-version.json --output version.json --artifacts release --verify-downloads \
-            --tag "${RELEASE_TAG}" --name "Release ${RELEASE_TAG}" \
-            --notes "${RUNNER_TEMP}/release-notes.md"
-
-      - name: Upload to Versioned GitHub Release
+      - name: Upload artifacts to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare-version.outputs.version }}
@@ -678,30 +652,32 @@ jobs:
           generate_release_notes: false
           body_path: ${{ runner.temp }}/release-notes.md
 
-      - name: Create or update 'latest' tag
+      - name: Generate version.json for all platforms
+        env:
+          RELEASE_TAG: ${{ needs.prepare-version.outputs.version }}
+          CROSSDESK_UPDATE_PRIVATE_KEY: ${{ secrets.CROSSDESK_UPDATE_PRIVATE_KEY }}
+        run: |
+          python3 .github/scripts/update_version_manifest.py \
+            --current "{\"downloads\": {}}" --output version.json --artifacts release --verify-downloads \
+            --tag "${RELEASE_TAG}" --name "Release ${RELEASE_TAG}" \
+            --notes "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Commit version.json to default branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -f latest
-          git push origin latest --force
-
-      - name: Upload to GitHub Release (latest)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Latest Release
-          draft: false
-          prerelease: false
-          files: release/*
-          generate_release_notes: false
-          body_path: ${{ runner.temp }}/release-notes.md
-
-      - name: Upload version.json to server
-        uses: burnett01/rsync-deployments@5.2
-        with:
-          switches: -avzr
-          path: version.json
-          remote_path: /var/www/html/version/
-          remote_host: ${{ secrets.SERVER_HOST }}
-          remote_user: ${{ secrets.SERVER_USER }}
-          remote_key: ${{ secrets.SERVER_KEY }}
+          git add version.json
+          if git diff --cached --quiet; then
+            echo "version.json unchanged"
+            exit 0
+          fi
+          git commit -m "Update version.json for ${RELEASE_TAG}"
+          BRANCH="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            BRANCH="${{ github.event.repository.default_branch }}"
+          fi
+          for attempt in 1 2 3; do
+            git pull --rebase origin "${BRANCH}" && git push origin "HEAD:${BRANCH}" && break
+            echo "Retry ${attempt} after conflict"
+            sleep 5
+          done

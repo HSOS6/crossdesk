@@ -837,14 +837,12 @@ export component MainWindow inherits Window {
         root.recent-tooltip-visible = false;
         root.recent-tooltip-index = -1;
         root.recent-tooltip-id = "";
-        recent-scroll.viewport-x = 0px;
     }
     in property <[string]> recent-groups: [GalleryStrings.texts[57], GalleryStrings.texts[31]];
     in-out property <int> recent-group-index: 0;
     callback recent-group-selected(int);
     public function reset-history-view() {
         recent-group-filter.close-menu();
-        recent-scroll.viewport-x = 0px;
         root.recent-tooltip-visible = false;
         root.recent-tooltip-id = "";
         root.recent-tooltip-index = -1;
@@ -3212,14 +3210,17 @@ export component MainWindow inherits Window {
                                             toggled(value) => { root.settings-edit(); }
                                         }
                                     }
-                                    if root.privacy-black-screen-available: SettingItem {
+                                    if root.privacy-setting-available: SettingItem {
                                         has-icon: false;
                                         divider: true;
-                                        title: UiStrings.privacy-black-screen;
-                                        state-text: root.privacy-black-screen ? "开" : "关";
-                                        Toggle {
-                                            checked <=> root.privacy-black-screen;
-                                            toggled(value) => { root.settings-edit(); }
+                                        title: UiStrings.privacy-mode;
+                                        control-width: 228px;
+                                        Pick {
+                                            options: root.privacy-mode-options;
+                                            index <=> root.privacy-mode-index;
+                                            pick-width: 228px;
+                                            enabled: !root.settings-session-active;
+                                            selected(value) => { root.settings-edit(); }
                                         }
                                     }
                                     SettingItem {
@@ -3369,7 +3370,7 @@ export component MainWindow inherits Window {
                                         title: UiStrings.codec;
                                         control-width: 168px;
                                         Pick {
-                                            options: [UiStrings.codec-h264, UiStrings.codec-av1, "H.265"];
+                                            options: [UiStrings.codec-auto, UiStrings.codec-av1];
                                             index <=> root.codec-index;
                                             pick-width: 168px;
                                             enabled: !root.settings-session-active;
@@ -3674,7 +3675,7 @@ export component MainWindow inherits Window {
                     if !root.signal-connected: TextLink {
                         x: parent.width - 36px - self.width; y: 6px;
                         text: UiStrings.signal-reconnect;
-                        clicked => { root.signal-reconnect-requested(); }
+                        clicked => { root.signal-reconnect-requested(false); }
                     }
                 }
             }
@@ -3719,7 +3720,7 @@ export component MainWindow inherits Window {
                 edit-alias(id, name) => {
                     root.alias-remote-id = id; root.alias-input = name; root.alias-open = true;
                 }
-                edit-groups(id, name) => { root.open-device-groups(id, name); }
+                edit-groups(id, name, endpoint) => { root.open-device-groups(id, name, endpoint); }
                 remove-device(id) => {
                     root.delete-remote-id = id; root.delete-from-gallery = true; root.delete-open = true;
                 }

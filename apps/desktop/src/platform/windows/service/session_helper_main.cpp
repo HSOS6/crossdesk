@@ -27,7 +27,6 @@
 #include "session_helper_shared.h"
 #include "session_ui_processes.h"
 #include "secure_text_input.h"
-#include "secure_touch_backend.h"
 #include "secure_desktop_dxgi_capture.h"
 #include "secure_desktop_wgc_capture.h"
 #include "capture_backend_policy.h"

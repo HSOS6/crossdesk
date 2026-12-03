@@ -4117,7 +4117,7 @@ void GuiApplication::RebuildAccountDeviceRows(bool force) {
     if (const auto platform = device.info.find("platform"); platform != device.info.end())
       extra.platform = platform->second;
     for (const auto& [_, recent] : recent_connections_) {
-      if (recent.remote_id != device.id || !recent.lan.device_id.empty()) continue;
+      if (recent.remote_id != device.id || !recent.lan.address.empty()) continue;
       if (extra.platform.empty()) extra.platform = PlatformWord(recent.platform);
       if (save_previews) extra.image = recent.image_path;
       break;
@@ -4465,7 +4465,7 @@ void GuiApplication::BindShellCallbacks() {
     const bool lan = main->get_lan_mode();
     std::vector<std::pair<std::string, std::string>> targets;
     for (const auto& [key, connection] : recent_connections_)
-      if (lan == !connection.lan.device_id.empty()) targets.emplace_back(key, connection.remote_id);
+      if (lan == !connection.lan.address.empty()) targets.emplace_back(key, connection.remote_id);
     for (const auto& [key, remote_id] : targets) {
       thumbnail_->DeleteThumbnail(key);
       settings_.EraseRecentConnectionAlias(remote_id);

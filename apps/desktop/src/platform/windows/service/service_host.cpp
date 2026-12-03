@@ -29,7 +29,6 @@
 #include "session_helper_shared.h"
 #include "session_ui_processes.h"
 #include "secure_text_input.h"
-#include "secure_touch_protocol.h"
 #include "unattended_config.h"
 #include "shared_identity.h"
 #include "rdp_session_handoff.h"

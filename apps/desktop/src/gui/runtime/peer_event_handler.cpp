@@ -258,6 +258,9 @@ void PeerEventHandler::OnSignalStatus(MiniRtcSignalStatus status, const char* us
   if (runtime->config_center_->IsIpDirectOnly()) return;
 
   std::string client_id(user_id, user_id_size);
+  LOG_INFO("Peer [{}] signaling status changed to {}",
+           client_id.substr(0, std::min<size_t>(client_id.size(), 24)),
+           static_cast<int>(status));
   if (client_id == runtime->client_id_) {
     runtime->announcements_.SetConnected(status == MiniRtcSignalStatus::MiniRtcSignalConnected);
     runtime->signal_status_ = status;
@@ -267,9 +270,19 @@ void PeerEventHandler::OnSignalStatus(MiniRtcSignalStatus status, const char* us
       runtime->signal_connected_ = false;
     } else if (MiniRtcSignalStatus::MiniRtcSignalConnected == status) {
       runtime->signal_connected_ = true;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+      runtime->signal_was_connected_.store(true, std::memory_order_release);
+      runtime->network_recovery_attempted_.store(false, std::memory_order_release);
+      runtime->network_change_pending_->store(false, std::memory_order_release);
+#endif
       runtime->need_to_send_recent_connections_ = true;
       LOG_INFO("Connected to signal server");
       SendClientInfo(runtime->peer_, client_id);
+      // The identity that just authenticated defines the user-wide signing key,
+      // so other install folders reusing this device id can log in as well.
+      if (runtime->config_center_ && runtime->config_center_->IsSelfHosted() &&
+          runtime->trusted_devices_)
+        runtime->trusted_devices_->PublishSharedSigningKey();
       std::lock_guard<std::mutex> lock(runtime->password_change_mutex_);
       if (runtime->credential_recovery_in_progress_) {
         if (!handler->device_login_.UsedPassword()) {
@@ -282,19 +295,39 @@ void PeerEventHandler::OnSignalStatus(MiniRtcSignalStatus status, const char* us
       }
     } else if (MiniRtcSignalStatus::MiniRtcSignalFailed == status) {
       runtime->signal_connected_ = false;
+      // Keep a fresh network-change latch through a transient WebSocket failure;
+      // HandleNetworkChange consumes it only if MiniRTC reaches Reconnecting.
       std::lock_guard<std::mutex> lock(runtime->password_change_mutex_);
       if (runtime->credential_recovery_in_progress_ &&
           runtime->credential_recovery_attempt_pending_) {
         runtime->credential_recovery_action_ = RecoveryAction::RetryActive;
+      } else if (runtime->config_center_ &&
+                 runtime->config_center_->IsSelfHosted() &&
+                 runtime->self_hosted_id_[0] != '\0' &&
+                 runtime->device_identity_resets_ < 2 &&
+                 handler->device_login_.KeyAuthRejected()) {
+        // The server has a different signing key bound to the cached device id.
+        // Retrying cannot succeed; re-register with this install's key instead.
+        LOG_WARN("Signaling rejected the cached device key; scheduling a fresh registration");
+        runtime->credential_recovery_action_ = RecoveryAction::ResetDeviceIdentity;
       }
     } else if (MiniRtcSignalStatus::MiniRtcSignalClosed == status) {
       runtime->signal_connected_ = false;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+      runtime->network_change_pending_->store(false, std::memory_order_release);
+#endif
     } else if (MiniRtcSignalStatus::MiniRtcSignalReconnecting == status) {
       runtime->signal_connected_ = false;
     } else if (MiniRtcSignalStatus::MiniRtcSignalServerClosed == status) {
       runtime->signal_connected_ = false;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+      runtime->network_change_pending_->store(false, std::memory_order_release);
+#endif
     } else if (MiniRtcSignalStatus::MiniRtcSignalTlsCertError == status) {
       runtime->signal_connected_ = false;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+      runtime->network_change_pending_->store(false, std::memory_order_release);
+#endif
     }
   } else {
     if (client_id.rfind("C-", 0) != 0) {
@@ -404,12 +437,20 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
 
   if (props) {
     runtime->is_client_mode_ = true;
-    props->connection_status_.store(status);
+    const auto previous_status = props->connection_status_.exchange(status);
+    if (previous_status != status) {
+      LOG_INFO("Remote peer [{}] connection status: {} -> {}",
+               remote_id, static_cast<int>(previous_status),
+               static_cast<int>(status));
+    }
     if (status != MiniRtcConnectionStatus::MiniRtcConnectionConnecting && status != MiniRtcConnectionStatus::MiniRtcConnectionGathering)
       props->connection_auth_.Complete();
 
     switch (status) {
       case MiniRtcConnectionStatus::MiniRtcConnectionConnected: {
+        props->reconnect_policy_.Stop();
+        props->reconnect_pending_ = false;
+        props->reconnect_exhausted_ = false;
         runtime->ResetRemoteServiceStatus(*props);
         {
           std::lock_guard lock(props->remote_cursor_state_mutex_);
@@ -431,11 +472,28 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
         props->connection_established_ = true;
         props->was_connected_ = true;
         props->recent_connection_dirty_ = true;
+        props->connected_at_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
         break;
       }
       case MiniRtcConnectionStatus::MiniRtcConnectionDisconnected:
       case MiniRtcConnectionStatus::MiniRtcConnectionFailed:
       case MiniRtcConnectionStatus::MiniRtcConnectionClosed: {
+        // ICE/media loss gets bounded recovery. Closed is reserved by the
+        // transport for intentional Leave, authorization/revocation or policy close.
+        const auto auth = props->connection_auth_.Get();
+        if (props->was_connected_ &&
+            status != MiniRtcConnectionStatus::MiniRtcConnectionClosed &&
+            props->connection_intent_ != ConnectionIntent::Wall) {
+          props->reconnect_policy_.Begin(std::chrono::steady_clock::now(),
+                                         std::chrono::seconds(auth.retry_after));
+          props->reconnect_exhausted_ = false;
+          props->reconnect_pending_ = true;
+          runtime->need_to_rejoin_.store(true, std::memory_order_release);
+        } else {
+          props->reconnect_pending_ = false;
+          props->reconnect_policy_.Stop();
+        }
         runtime->keyboard_.ReleaseRemotePressedKeys(remote_id,
                                                     "connection_closed");
         props->connection_established_ = false;
@@ -462,6 +520,7 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
         props->preview_fps15_supported_ = false;
         props->high_frame_rate_supported_ = false;
         props->preview_bandwidth_supported_ = false;
+        props->high_frame_rate_supported_ = false;
         props->preview_needs_sync_ = true;
         props->audio_allowed_ = false;
         props->microphone_supported_ = false;
@@ -477,12 +536,18 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
           props->confirmed_frame_rate_ = {};
           props->applied_video_settings_.accepted = false;
           props->video_settings_supported_ = false;
+          props->high_frame_rate_supported_ = false;
           props->video_settings_pending_ = false;
           props->video_settings_failed_ = false;
         }
         {
           std::lock_guard lock(props->display_resolution_mutex_);
           props->display_resolution_ = {};
+        }
+        {
+          std::lock_guard lock(props->system_operations_mutex_);
+          props->system_operations_.Disconnected();
+          { std::lock_guard terminal_lock(props->terminal_mutex_); props->terminal_.Disconnect(); }
         }
         {
           std::lock_guard lock(props->remote_cursor_state_mutex_);
@@ -551,9 +616,13 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
       return;
     }
     {
+      // Keep controller admission atomic with epoch activation. Disconnect and
+      // queued system commands use this same automation -> connection order.
+      std::lock_guard automation(runtime->automation_mutex_);
       std::unique_lock lock(runtime->connection_status_mutex_);
       if (!handler->IsDirect() && runtime->config_center_->IsIpDirectOnly()) return;
       if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
+        runtime->controller_transport_epochs_.Connected(remote_id);
         const auto previous = runtime->connection_status_.find(remote_id);
         if (previous == runtime->connection_status_.end() || previous->second != status) {
           runtime->preview_subscriptions_.Remove(remote_id);
@@ -704,14 +773,27 @@ std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
   action.display_resolutions = QueryHostDisplayResolutions();
   action.preferred_display_resolutions = preferences;
   action.i.supports_video_settings = true;
+  // Advertise high FPS only if the active host capture backend is capable of
+  // delivering both supported high-rate presets on its current display.
+#ifdef _WIN32
+  action.i.supports_high_frame_rate = devices_.SupportsHighFrameRateCapture();
+#else
+  action.i.supports_high_frame_rate = ScreenCapturer::kSupportsHighFrameRate;
+#endif
 #ifndef __OHOS__
   action.i.supports_microphone = UserSessionFeaturesAvailable();
 #endif
-  action.i.supports_high_frame_rate = ScreenCapturer::kSupportsHighFrameRate;
   action.i.supports_video_codec_status = true;
   action.i.supports_text_input = devices_.SupportsTextInput();
   action.i.supports_native_touch = devices_.SupportsNativeTouch();
+#ifdef _WIN32
+  // Our relative-mouse transport needs a user-session injection context;
+  // upstream's Mouse.relative path additionally requires platform support.
+  action.i.supports_relative_mouse =
+      !unattended_host_ && RemoteSystemUserContext() && HostSupportsRelativeMouse();
+#else
   action.i.supports_relative_mouse = HostSupportsRelativeMouse();
+#endif
   action.i.supports_deskhub_preview = true;
   action.i.supports_deskhub_resolution = true;
   action.i.supports_deskhub_fps15 = true;
@@ -729,6 +811,22 @@ std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
   // Older desktop builds advertise native directory RPC, but their Web
   // control router cannot carry it. Negotiate the Web route independently.
   information["host_info"]["supports_web_file_browser"] = UserSessionFeaturesAvailable();
+#ifdef _WIN32
+  // The service owns RTC but delegates terminal execution to its attached
+  // user frontend. Advertising the service's SYSTEM context hides that route.
+  const bool terminal_user = unattended_host_ ? UserSessionFeaturesAvailable() : RemoteSystemUserContext();
+  information["host_info"]["terminal_pty_version"] = terminal_user && terminal::pty::Process{}.Available() ? 2 : 0;
+  information["host_info"]["terminal_version"] = terminal_user ? 1 : 0;
+  information["host_info"]["terminal_sessions_version"] =
+      terminal_user && terminal::pty::Process{}.Available()
+          ? terminal::sessions::kVersion : 0;
+  information["host_info"]["system_operations_version"] = 1;
+  auto& operations = information["host_info"]["supports_system_operations"];
+  operations = nlohmann::json::array({"status", "lock", "send_sas"});
+  if (!unattended_host_ && RemoteSystemUserContext())
+    for (const char* operation : {"reboot", "shutdown", "speaker_mute", "lock_on_disconnect"})
+      operations.push_back(operation);
+#endif
   if (advertise_trust) information["device_trust_version"] = 1;
   return information.dump();
 }

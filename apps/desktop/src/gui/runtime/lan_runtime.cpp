@@ -168,16 +168,19 @@ void GuiRuntime::TickLan() {
   }
 }
 void GuiRuntime::ConnectLan(const std::string& address, unsigned port,
-                            std::string password, bool remember_password, bool background) {
+                            std::string password, bool remember_password, bool background,
+                            ConnectionIntent intent) {
   if (!LanAvailable() || (lan_connecting_ && !lan_connecting_->closing))
     return;
   try {
     auto props = std::make_shared<RemoteSession>();
+    props->connection_intent_ = intent;
     props->wall_managed_ = background;
-    props->stream_window_open_ = !background;
-    props->control_mouse_ = !background;
-    props->enable_mouse_control_ = !background;
-    props->audio_capture_button_pressed_ = !background;
+    props->stream_window_open_ = OpensDesktop(intent) && !background;
+    props->control_mouse_ = AllowsControl(intent) && !background;
+    props->enable_mouse_control_ = AllowsControl(intent) && !background;
+    props->audio_capture_button_pressed_ = WantsSessionAudio(intent) && !background;
+    props->audio_allowed_ = WantsSessionAudio(intent);
     props->remember_password_ = remember_password;
     if (remember_password && lan::ValidPassword(password))
       std::memcpy(props->remote_password_, password.data(), password.size());

@@ -1,9 +1,12 @@
+// Feedback: two entry points, one decision. Report on GitHub, or export a
+// diagnostic archive with the accent button and attach it to the report.
 import { ScrollView } from "std-widgets.slint";
-import { SettingsDialog, SettingsButton } from "settings_controls.slint";
-import { AboutNavigationGroup, AboutNavigationRow, AboutRowSeparator } from "about_panel.slint";
-import { SurfaceSeparator, UiSurface } from "ui_surface.slint";
-import { UiRadius } from "ui_radius.slint";
-import { WorkbenchStyle } from "workbench_controls.slint";
+import {
+    DialogSurface, PrimaryButton, SecondaryButton, HintText,
+    IconButton, FontAwesomeIcons,
+} from "common.slint";
+import { AboutNavigationGroup, AboutNavigationRow } from "about_panel.slint";
+import { Theme } from "ui_theme.slint";
 
 export global FeedbackStrings {
     in-out property <string> title: "Feedback & suggestions";
@@ -16,28 +19,193 @@ export global FeedbackStrings {
     in-out property <string> close: "Close";
 }
 
-export component FeedbackPanel inherits SettingsDialog {
+// Shared dialog frame: title (20/500) + one caption line, a status line, a
+// hairline and a right-aligned action row with one outline and one accent
+// button. Enters on opacity only (250ms), leaves on opacity (200ms).
+component PanelShell inherits DialogSurface {
+    in property <string> title;
+    in property <string> caption;
+    in property <string> close-label;
+    in property <bool> show-close-button: true;
+    in property <int> badge-count;
+    in property <string> badge-label;
+    in property <string> header-status;
+    in property <string> action-text;
+    in property <bool> action-enabled: true;
+    in property <string> status-text;
+    in property <bool> status-danger: false;
+
+    out property <length> inset: Theme.space-5;
+    out property <length> content-top: root.inset + 28px
+        + (root.caption == "" ? 0px : Theme.space-1 + 18px) + Theme.space-3;
+    out property <length> action-y: root.height - root.inset - Theme.control-height;
+    out property <length> divider-y: root.action-y - Theme.space-3 - 1px;
+    out property <length> content-bottom: root.divider-y - Theme.space-3
+        - (root.status-text == "" ? 0px : 18px + Theme.space-2);
+
+    callback action;
+    callback close;
+
+    private property <bool> revealed: false;
+    private property <bool> closing: false;
+    opacity: root.revealed ? 1 : 0;
+    animate opacity {
+        duration: root.revealed ? Theme.motion-panel : Theme.motion-move;
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    reveal-timer := Timer {
+        interval: 16ms;
+        running: !root.revealed && !root.closing;
+        triggered => { root.revealed = true; }
+    }
+    close-timer := Timer {
+        interval: Theme.motion-move;
+        running: root.closing;
+        triggered => { root.close(); }
+    }
+    public function begin-close() {
+        root.closing = true;
+        root.revealed = false;
+    }
+
+    title-label := Text {
+        x: root.inset;
+        y: root.inset;
+        width: min(self.preferred-width, parent.width - 2 * root.inset - 48px);
+        height: 28px;
+        text: root.title;
+        color: Theme.ink;
+        font-family: Theme.font;
+        font-size: Theme.text-title;
+        font-weight: Theme.text-title-weight;
+        letter-spacing: Theme.text-title-tracking;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.badge-count > 0: Rectangle {
+        x: title-label.x + title-label.width + Theme.space-2;
+        y: root.inset + Theme.space-1;
+        width: max(24px, badge-text.preferred-width + 14px);
+        height: 20px;
+        border-radius: 10px;
+        background: Theme.wash-selected;
+        accessible-role: text;
+        accessible-label: root.badge-label;
+        badge-text := Text {
+            width: parent.width;
+            height: parent.height;
+            text: "" + root.badge-count;
+            color: Theme.accent;
+            font-family: Theme.font;
+            font-size: Theme.text-micro;
+            font-weight: Theme.text-micro-weight;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    if root.header-status != "": HintText {
+        x: parent.width - root.inset - (root.show-close-button ? 36px : 0px) - self.preferred-width;
+        y: root.inset;
+        height: 28px;
+        text: root.header-status;
+    }
+    if root.show-close-button: IconButton {
+        x: parent.width - root.inset - 28px;
+        y: root.inset;
+        width: 28px;
+        height: 28px;
+        icon: FontAwesomeIcons.xmark;
+        icon-size: Theme.icon-sm;
+        icon-color: Theme.ink-muted;
+        tooltip: root.close-label;
+        accessible-role: button;
+        accessible-label: root.close-label;
+        accessible-action-default => { root.begin-close(); }
+        clicked => { root.begin-close(); }
+    }
+    if root.caption != "": HintText {
+        x: root.inset;
+        y: root.inset + 28px + Theme.space-1;
+        width: parent.width - 2 * root.inset;
+        height: 20px;
+        text: root.caption;
+        overflow: elide;
+    }
+    if root.status-text != "": Text {
+        x: root.inset;
+        y: root.content-bottom - 18px;
+        width: parent.width - 2 * root.inset;
+        height: 16px;
+        text: root.status-text;
+        color: root.status-danger ? Theme.danger : Theme.ink-muted;
+        font-family: Theme.font;
+        font-size: Theme.text-caption;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    footer := Rectangle {
+        x: 0px;
+        y: root.divider-y;
+        width: 100%;
+        height: 1px;
+        background: Theme.hairline;
+        accessible-role: none;
+    }
+    action-row := HorizontalLayout {
+        x: root.inset;
+        y: root.action-y;
+        width: parent.width - 2 * root.inset;
+        height: Theme.control-height;
+        alignment: end;
+        spacing: Theme.space-2;
+        if root.action-text != "": PrimaryButton {
+            text: root.action-text;
+            enabled: root.action-enabled;
+            clicked => { root.action(); }
+        }
+        SecondaryButton {
+            text: root.close-label != "" ? root.close-label : "Close";
+            clicked => { root.begin-close(); }
+        }
+    }
+    @children
+}
+
+export component FeedbackPanel inherits PanelShell {
     in property <bool> exporting: false;
     in property <string> status;
     in property <bool> succeeded: false;
     in property <string> saved-path;
-    out property <length> preferred-dialog-height: root.content-top
-        + content.preferred-height + 16px + footer.preferred-height + 24px;
+    out property <length> preferred-dialog-height: root.content-top + content.preferred-height
+        + Theme.space-3 + 1px + Theme.space-3 + Theme.control-height + root.inset;
     callback open-github;
     callback export-logs;
     title: FeedbackStrings.title;
+    caption: FeedbackStrings.github-hint;
     close-label: FeedbackStrings.close;
+    // The one decision of this screen: produce the archive to attach.
+    action-text: root.exporting ? FeedbackStrings.exporting : FeedbackStrings.export;
+    action-enabled: !root.exporting;
+    action => { root.export-logs(); };
+
     ScrollView {
-        x: 24px; y: root.content-top;
-        width: parent.width - 48px + 22px;
-        height: footer.y - self.y - 16px;
+        x: root.inset;
+        y: root.content-top;
+        width: parent.width - 2 * root.inset + 22px;
+        height: max(0px, root.content-bottom - root.content-top);
         viewport-width: self.visible-width;
         viewport-height: content.preferred-height;
         horizontal-scrollbar-policy: always-off;
         vertical-scrollbar-policy: as-needed;
         content := VerticalLayout {
-            width: parent.width; height: self.preferred-height;
-            padding: 0px; padding-right: 22px; spacing: 16px;
+            width: parent.width;
+            height: self.preferred-height;
+            padding: 0px;
+            padding-right: 22px;
+            spacing: Theme.space-3;
+            alignment: start;
+
             AboutNavigationGroup {
                 AboutNavigationRow {
                     grouped: true;
@@ -46,53 +214,31 @@ export component FeedbackPanel inherits SettingsDialog {
                     external: true;
                     clicked => { root.open-github(); }
                 }
-                AboutRowSeparator { }
-                AboutNavigationRow {
-                    grouped: true;
-                    title: root.exporting ? FeedbackStrings.exporting : FeedbackStrings.export;
-                    subtitle: FeedbackStrings.export-hint;
-                    enabled: !root.exporting;
-                    clicked => { root.export-logs(); }
+            }
+            VerticalLayout {
+                padding: 0px;
+                spacing: Theme.space-2;
+                HintText { text: FeedbackStrings.export-hint; wrap: word-wrap; }
+                HintText { text: FeedbackStrings.attachment-hint; wrap: word-wrap; }
+            }
+            if root.status != "": VerticalLayout {
+                padding: 0px;
+                spacing: Theme.space-1;
+                status-label := Text {
+                    text: root.status;
+                    color: root.succeeded ? Theme.success : Theme.danger;
+                    font-family: Theme.font;
+                    font-size: Theme.text-caption;
+                    wrap: word-wrap;
+                    accessible-role: text;
                 }
-            }
-            Text {
-                text: FeedbackStrings.attachment-hint;
-                color: WorkbenchStyle.muted;
-                font-size: 12px; wrap: word-wrap;
-            }
-            if root.status != "": Rectangle {
-                height: result.preferred-height + 24px;
-                background: root.succeeded ? #e9f6ef : #fef2f2;
-                border-radius: UiRadius.control;
-                result := VerticalLayout {
-                    x: 12px; y: 12px; width: parent.width - 24px;
-                    height: self.preferred-height; padding: 0px; spacing: 6px;
-                    Text {
-                        text: root.status;
-                        color: root.succeeded ? WorkbenchStyle.success : #b3261e;
-                        font-size: 12px; wrap: word-wrap;
-                        accessible-role: text;
-                    }
-                    if root.saved-path != "": Text {
-                        text: root.saved-path; color: WorkbenchStyle.muted;
-                        font-size: 11px; wrap: char-wrap;
-                    }
+                if root.saved-path != "": Text {
+                    text: root.saved-path;
+                    color: Theme.ink-muted;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.text-micro;
+                    wrap: char-wrap;
                 }
-            }
-        }
-    }
-    footer := VerticalLayout {
-        x: 24px; y: parent.height - self.height - 24px;
-        width: parent.width - 48px; height: self.preferred-height;
-        spacing: 16px;
-        SurfaceSeparator { height: 1px; outline-color: UiSurface.separator; }
-        HorizontalLayout {
-            alignment: end;
-            SettingsButton {
-                width: max(80px, self.label-width);
-                text: FeedbackStrings.close;
-                primary: true;
-                clicked => { root.close(); }
             }
         }
     }

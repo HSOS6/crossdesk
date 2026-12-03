@@ -40,6 +40,7 @@ enum ControlType {
   touch_frame = 17,
   microphone_request = 18,
   microphone_status = 19,
+  relative_mouse = 20,
 };
 
 enum class MicrophoneState { off, ready, busy, unavailable };
@@ -86,6 +87,20 @@ struct Mouse {
   float dx;
   float dy;
 };
+
+// Version 1 carries physical relative deltas, never normalized coordinates.
+struct RelativeMouse {
+  int dx;
+  int dy;
+  int s;
+  MouseFlag flag;
+};
+inline bool ValidRelativeMouse(const RelativeMouse& value) {
+  return value.dx >= -32767 && value.dx <= 32767 &&
+         value.dy >= -32767 && value.dy <= 32767 &&
+         value.s >= -120 && value.s <= 120 &&
+         value.flag >= MouseFlag::move && value.flag <= MouseFlag::wheel_horizontal;
+}
 
 struct Key {
   std::size_t key_value;
@@ -170,6 +185,7 @@ struct HostInfo {
   bool supports_privacy_screen;
   bool supports_video_settings;
   bool supports_microphone;
+  // Optional capability; missing/false means 30/60 FPS only.
   bool supports_high_frame_rate;
   bool supports_video_codec_status;
   bool supports_text_input;
@@ -237,6 +253,7 @@ struct RemoteAction {
   ControlType type = ControlType::invalid;
   union {
     Mouse m;
+    RelativeMouse rm;
     Key k;
     KeyboardState ks;
     CursorState cs;
@@ -260,6 +277,8 @@ struct RemoteAction {
   // Changed contacts in one sampling frame. An empty frame cancels the gesture.
   std::vector<TouchContact> contacts;
   int touch_display = 0;
+  // Local queue metadata only; never serialized or accepted from the wire.
+  uint64_t local_transport_epoch = 0;
   // Optional host information extension, also returned with resolution status.
   std::vector<DisplayResolutionInfo> display_resolutions;
   DisplayResolutionChange resolution_change;

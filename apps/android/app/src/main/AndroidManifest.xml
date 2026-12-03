@@ -16,7 +16,7 @@
         <service android:name=".RemoteSessionService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Maintain a user-started remote desktop RTC/control session when picture-in-picture is unavailable. Background rendering and audio are suspended; the user can return or disconnect from the notification." />
+                android:value="Maintain a user-started remote desktop or terminal RTC/control session when picture-in-picture is unavailable. Background rendering and audio are suspended; the user can return or disconnect from the notification." />
         </service>
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTop"

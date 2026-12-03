@@ -148,9 +148,11 @@ int ConfigCenter::Load(LoadMode mode) {
   persist_config_migration |=
       ini_->Delete(section_, "enable_minimize_to_tray");
   persist_config_migration |= ini_->Delete(section_, "silent_autostart");
-  // The legacy global flag carries no release identity.
+  // The legacy sponsorship keys are obsolete; drop them from existing configs.
   persist_config_migration |=
       ini_->Delete(section_, "sponsorship_prompt_dismissed");
+  persist_config_migration |=
+      ini_->Delete(section_, "sponsorship_prompt_dismissed_version");
 
   language_ = LanguageFromSetting(
       ini_->GetLongValue(section_, "language", LanguageSettingValue(language_)));
@@ -233,7 +235,8 @@ int ConfigCenter::Load(LoadMode mode) {
       strlen(signal_server_host_value) > 0) {
     signal_server_host_ = signal_server_host_value;
   } else {
-    signal_server_host_ = "";
+    // Fall back to the self-hosted server baked in at build time.
+    signal_server_host_ = signal_server_host_default_;
   }
   const char* signal_server_port_value =
       ini_->GetValue(section_, "signal_server_port", nullptr);
@@ -242,7 +245,7 @@ int ConfigCenter::Load(LoadMode mode) {
     signal_server_port_ =
         static_cast<int>(ini_->GetLongValue(section_, "signal_server_port", 0));
   } else {
-    signal_server_port_ = 0;
+    signal_server_port_ = server_port_default_;
   }
   enable_autostart_ =
       ini_->GetBoolValue(section_, "enable_autostart", enable_autostart_);
@@ -283,6 +286,10 @@ int ConfigCenter::Load(LoadMode mode) {
   }
   swap_macos_ctrl_cmd_.store(
       ini_->GetBoolValue(section_, "swap_macos_ctrl_cmd", false));
+  remote_hotkeys_enabled_.store(
+      ini_->GetBoolValue(section_, "remote_hotkeys_enabled", true));
+  appearance_.store(static_cast<int>(std::clamp<long>(
+      ini_->GetLongValue(section_, "appearance", 1), 0, 2)));
   auto read_sensitivity = [&](const char* key) {
     const long percent = ini_->GetLongValue(section_, key, 100);
     return IsValidInputSensitivity(percent) ? static_cast<int>(percent) : 100;
@@ -306,8 +313,7 @@ int ConfigCenter::Load(LoadMode mode) {
       ini_->GetBoolValue(section_, "portable_service_prompt_suppressed",
                         portable_service_prompt_suppressed_);
   last_presented_release_ = ini_->GetValue(
-      section_, "last_presented_release",
-      ini_->GetValue(section_, "sponsorship_prompt_dismissed_version", ""));
+      section_, "last_presented_release", "");
 
   const char* file_transfer_save_path_value =
       ini_->GetValue(section_, "file_transfer_save_path", nullptr);
@@ -428,6 +434,9 @@ int ConfigCenter::Save() {
   ini_->SetBoolValue(section_, "clipboard_sync_enabled", clipboard_sync_enabled_.load());
   ini_->SetBoolValue(section_, "swap_macos_ctrl_cmd",
                     swap_macos_ctrl_cmd_.load());
+  ini_->SetBoolValue(section_, "remote_hotkeys_enabled",
+                    remote_hotkeys_enabled_.load());
+  ini_->SetLongValue(section_, "appearance", appearance_.load());
   ini_->SetLongValue(section_, "mouse_sensitivity_percent", GetMouseSensitivityPercent());
   ini_->SetBoolValue(section_, "portable_service_prompt_suppressed",
                     portable_service_prompt_suppressed_);
@@ -888,6 +897,23 @@ int ConfigCenter::SetSwapMacosCtrlCmd(bool enabled) {
     return -1;
   }
   swap_macos_ctrl_cmd_.store(enabled);
+  return 0;
+}
+
+int ConfigCenter::SetRemoteHotkeysEnabled(bool enabled) {
+  if (StoreValues({{"remote_hotkeys_enabled", enabled ? "true" : "false"}}) != 0) {
+    return -1;
+  }
+  remote_hotkeys_enabled_.store(enabled);
+  return 0;
+}
+
+int ConfigCenter::SetAppearance(int mode) {
+  const int clamped = std::clamp(mode, 0, 2);
+  if (StoreValues({{"appearance", std::to_string(clamped)}}) != 0) {
+    return -1;
+  }
+  appearance_.store(clamped);
   return 0;
 }
 

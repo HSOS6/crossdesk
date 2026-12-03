@@ -1,0 +1,126 @@
+import { Theme } from "ui_theme.slint";
+import { Btn, BtnOutline, Field, Toggle } from "primitives.slint";
+import { IconButton, Dialog, MenuPlate, MenuItem } from "uu_kit.slint";
+import { Ico } from "uu_icons.slint";
+import { ScrollView } from "std-widgets.slint";
+export struct PortMappingRow { id: int, name: string, local: int, target: string, remote: int, active: bool, state: string }
+export component PortForwardWindow inherits Window {
+    in property <bool> policy;
+    in property <string> peer;
+    in property <[int]> ports;
+    in property <[PortMappingRow]> mappings;
+    in property <string> status;
+    in property <bool> listening;
+    in-out property <int> selected;
+    callback add-port(string);
+    callback remove-port(int);
+    callback start-map(string,int);
+    callback stop-map();
+    callback refresh();
+    callback save-rule(int,string,string,string,string);
+    callback toggle-rule(int);
+    callback duplicate-rule(int);
+    callback delete-rule(int);
+    in-out property <bool> editor-open: false;
+    in-out property <int> edit-id: 0;
+    in-out property <string> edit-name;
+    in-out property <string> edit-local;
+    in-out property <string> edit-target: "127.0.0.1";
+    in-out property <string> edit-remote;
+    private property <int> menu-id: 0;
+    private property <length> menu-y: 0px;
+    in property <bool> custom-titlebar: false;
+    callback move-window(); callback minimize-window(); callback close-window();
+    no-frame: root.custom-titlebar;
+    title: root.policy ? "端口映射说明" : "端口映射";
+    preferred-width: root.policy ? 460px : 920px;
+    min-width: root.policy ? 460px : 920px; max-width: root.policy ? 460px : 920px;
+    preferred-height: root.policy ? 450px : 680px;
+    min-height: root.policy ? 450px : 680px; max-height: root.policy ? 450px : 680px;
+    background: root.custom-titlebar ? transparent : Theme.surface;
+    function edit(id:int,name:string,local:int,target:string,remote:int) {
+        root.edit-id=id; root.edit-name=name;
+        root.edit-local=local == 0 ? "" : local; root.edit-target=target; root.edit-remote=remote == 0 ? "" : remote;
+        root.menu-id=0; root.editor-open=true;
+    }
+    Rectangle {
+        width: root.width; height: root.height; background: Theme.surface;
+        border-radius: root.custom-titlebar ? 12px : 0px; border-width: root.custom-titlebar ? 1px : 0px; border-color: Theme.border; clip: true;
+        if root.custom-titlebar: Rectangle {
+            y:0px; height:40px; width:parent.width; background:Theme.canvas;
+            Text { x:16px; height:parent.height; text:root.title; color:Theme.ink; font-size:12px; vertical-alignment:center; }
+            TouchArea { x:0px; y:0px; width:parent.width - 92px; height:40px; pointer-event(e)=> { if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { root.move-window(); } } }
+            IconButton { x:parent.width - 92px; width:46px; height:40px; icon:Ico.minimize; clicked=>{root.minimize-window();} }
+            IconButton { x:parent.width - 46px; width:46px; height:40px; icon:Ico.close; danger:true; clicked=>{root.close-window();} }
+        }
+        if root.policy: VerticalLayout {
+            x:24px; y:64px; width:parent.width - 48px; height:parent.height - 88px; spacing:12px;
+            Text { text:root.title; color:Theme.ink; font-size:20px; font-weight:600; }
+            Text { text:"被控端本机服务 · 127.0.0.1 · TCP"; color:Theme.ink-muted; }
+            Text { text:"设备授权后，可直接映射任意远端 loopback TCP 端口。"; wrap:word-wrap; color:Theme.ink; }
+            Text { text:root.status; height:34px; wrap:word-wrap; font-size:12px; color:Theme.ink-muted; }
+        }
+        if !root.policy: Rectangle {
+            y:40px; width:parent.width; height:parent.height - 40px;
+            Text { x:24px; y:10px; text:root.peer; color:Theme.ink; font-size:24px; font-weight:700; }
+            Text { x:24px; y:42px; text:"TCP 端口转发 · 本地监听转发到被控端服务"; color:Theme.ink-muted; font-size:12px; }
+            Rectangle {
+                x:22px; y:78px; width:parent.width - 44px; height:parent.height - 100px;
+                background:#ffffff; border-width:1px; border-color:#dfe3e8; border-radius:5px;
+                Rectangle {
+                    x:0px; y:0px; width:parent.width; height:48px; background:#f7f8fa;
+                    Text { x:16px; height:parent.height; text:"映射列表"; color:Theme.ink; font-size:16px; font-weight:600; vertical-alignment:center; }
+                    BtnOutline { x:parent.width - 178px; y:9px; width:76px; height:30px; text:"刷新"; clicked=>{root.refresh();} }
+                    BtnOutline { x:parent.width - 94px; y:9px; width:82px; height:30px; text:"＋ 添加"; clicked=>{root.edit(0,"",0,"127.0.0.1",0);} }
+                }
+                Rectangle {
+                    y:48px; width:parent.width; height:30px; background:#f2f4f6;
+                    Text { x:10px; width:110px; height:parent.height; text:"序号"; color:Theme.ink-muted; vertical-alignment:center; }
+                    Text { x:120px; width:110px; height:parent.height; text:"本地端口"; color:Theme.ink-muted; vertical-alignment:center; }
+                    Text { x:230px; width:140px; height:parent.height; text:"目标地址"; color:Theme.ink-muted; vertical-alignment:center; }
+                    Text { x:370px; width:100px; height:parent.height; text:"目标端口"; color:Theme.ink-muted; vertical-alignment:center; }
+                    Text { x:470px; width:parent.width - 610px; height:parent.height; text:"映射状态"; color:Theme.ink-muted; vertical-alignment:center; }
+                    Text { x:parent.width - 118px; height:parent.height; text:"操作"; color:Theme.ink-muted; vertical-alignment:center; }
+                }
+                ScrollView { y:78px; width:parent.width; height:parent.height - 78px; horizontal-scrollbar-policy:always-off;
+                    VerticalLayout { spacing:0px;
+                        for row[index] in root.mappings: Rectangle {
+                            height:48px; background:index / 2 == floor(index / 2) ? #f5f6f8 : #ffffff;
+                            Text { x:10px; width:110px; height:parent.height; text:index + 1; color:Theme.ink; vertical-alignment:center; }
+                            Text { x:120px; width:110px; height:parent.height; text:row.local; color:Theme.ink; vertical-alignment:center; }
+                            Text { x:230px; width:140px; height:parent.height; text:row.target; color:Theme.ink; overflow:elide; vertical-alignment:center; }
+                            Text { x:370px; width:100px; height:parent.height; text:row.remote; color:Theme.ink; vertical-alignment:center; }
+                            Text { x:470px; width:parent.width - 610px; height:parent.height; text:row.state; color:row.active ? Theme.success : Theme.ink-muted; font-size:12px; overflow:elide; vertical-alignment:center; }
+                            Toggle { x:parent.width - 106px; y:14px; checked:row.active; toggled(v)=>{root.toggle-rule(row.id);} }
+                            IconButton { x:parent.width - 54px; y:8px; icon:Ico.more-horizontal; clicked=>{root.menu-id=root.menu-id == row.id ? 0 : row.id; root.edit-id=row.id;root.edit-name=row.name;root.edit-local=row.local;root.edit-target=row.target;root.edit-remote=row.remote;root.menu-y=40px + 78px + 78px + index * 48px;} }
+                        }
+                    }
+                }
+            }
+            Text { x:24px; y:parent.height - 26px; width:parent.width - 48px; height:22px; text:root.status; color:Theme.ink-muted; font-size:12px; wrap:word-wrap; }
+        }
+        if root.menu-id != 0: TouchArea { x:0px; y:0px; width:parent.width; height:parent.height; z:0; clicked=>{root.menu-id=0;} }
+        if root.menu-id != 0: MenuPlate {
+            x:root.width - 196px; y:min(root.menu-y,root.height - 120px); width:172px; height:104px; z:1;
+            VerticalLayout { padding-top:4px; padding-bottom:4px; spacing:0px;
+                MenuItem { label:"编辑"; clicked=>{root.menu-id=0;root.editor-open=true;} }
+                MenuItem { label:"创建副本"; clicked=>{root.duplicate-rule(root.menu-id);root.menu-id=0;} }
+                MenuItem { label:"删除"; danger:true; clicked=>{root.delete-rule(root.menu-id);root.menu-id=0;} }
+            }
+        }
+        if root.editor-open: Rectangle { width:parent.width; height:parent.height; z:3; background:Theme.scrim; TouchArea {} }
+        if root.editor-open: editor := Dialog {
+            x:(parent.width - self.width)/2; y:(parent.height - self.height)/2; width:480px; height:410px; z:4;
+            title:root.edit-id == 0 ? "添加映射规则" : "编辑映射规则"; primary-text:"保存后立即启用"; secondary-text:"取消";
+            primary=>{root.save-rule(root.edit-id,root.edit-name,root.edit-local,root.edit-target,root.edit-remote);}
+            secondary=>{root.editor-open=false;}
+            VerticalLayout { x:24px; y:editor.body-y + 10px; width:parent.width - 48px; height:editor.body-height - 20px; spacing:10px; alignment:start;
+                HorizontalLayout { height:58px; padding-left:16px; padding-right:16px; spacing:8px; Rectangle { horizontal-stretch:1; Text { height:parent.height; text:"名称"; color:Theme.ink; vertical-alignment:center; } } Field { width:170px; text <=> root.edit-name; placeholder:"名称"; } }
+                HorizontalLayout { height:58px; padding-left:16px; padding-right:16px; spacing:8px; Rectangle { horizontal-stretch:1; Text { height:parent.height; text:"本地端口"; color:Theme.ink; vertical-alignment:center; } } Field { width:170px; text <=> root.edit-local; placeholder:"请输入端口"; } }
+                HorizontalLayout { height:58px; padding-left:16px; padding-right:16px; spacing:8px; Rectangle { horizontal-stretch:1; Text { height:parent.height; text:"目标地址"; color:Theme.ink; vertical-alignment:center; } } Field { width:170px; text <=> root.edit-target; placeholder:"请输入地址"; } }
+                HorizontalLayout { height:58px; padding-left:16px; padding-right:16px; spacing:8px; Rectangle { horizontal-stretch:1; Text { height:parent.height; text:"目标端口"; color:Theme.ink; vertical-alignment:center; } } Field { width:170px; text <=> root.edit-remote; placeholder:"请输入端口"; } }
+                Text { text:root.status; color:Theme.ink-muted; font-size:12px; wrap:word-wrap; }
+            }
+        }
+    }
+}

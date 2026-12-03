@@ -1,0 +1,542 @@
+// Account panel: sign in, then manage the bound devices and connect with one
+// click. Presentation only — MainWindow callbacks carry every request to the
+// C++ account client, which owns the session token.
+//
+// One screen, one decision: the shell is a level-3 dialog surface with a 20px
+// title, one caption line, a hairline above the action row, and exactly one
+// filled accent button per state. Everything else is a text link or an outline.
+import {
+    DialogSurface, PrimaryButton, SecondaryButton, TextButton, Heading,
+    FieldLabel, HintText, IconButton, FontAwesomeIcons,
+} from "common.slint";
+import { Hairline, StatusDot } from "ui_surface.slint";
+import { Theme } from "ui_theme.slint";
+import { RoundedLineEdit } from "rounded_line_edit.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct AccountDevice {
+    id: string,
+    note: string,
+    online: bool,
+    status: string,
+    detail: string,
+}
+
+// A labelled 32px field. Its error row is 0px high until there is an error, so
+// the form never reserves space for a line that may not exist: the row expands
+// over 200ms on the standard curve and disappears immediately (0ms) when the
+// error clears.
+component AccountField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <string> error;
+    in property <bool> invalid: false;
+    in property <bool> password: false;
+    in property <bool> numeric: false;
+    in property <bool> enabled: true;
+    in-out property <string> text;
+    callback accepted;
+    callback edited;
+
+    spacing: 0px;
+    FieldLabel {
+        text: root.label;
+        height: 20px;
+        vertical-alignment: center;
+    }
+    Rectangle { height: Theme.space-2; }
+    Rectangle {
+        height: Theme.field-height;
+        RoundedLineEdit {
+            width: parent.width;
+            height: parent.height;
+            text <=> root.text;
+            placeholder-text: root.placeholder;
+            input-type: root.password ? InputType.password
+                : root.numeric ? InputType.number : InputType.text;
+            enabled: root.enabled;
+            font-size: Theme.text-body;
+            surrounding-background: Theme.surface-raised;
+            normal-outline-color: root.invalid ? Theme.danger : Theme.border-strong;
+            accepted => { root.accepted(); }
+            edited => { root.edited(); }
+        }
+        // 2px state ring, drawn on top of the editor's own 1px frame. Focus
+        // rings never animate; this ring only appears or disappears with state.
+        if root.invalid: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: transparent;
+            border-width: 2px;
+            border-color: Theme.danger;
+            border-radius: Theme.radius-sm;
+        }
+    }
+    error-row := Rectangle {
+        height: root.error == "" ? 0px : 22px;
+        opacity: root.error == "" ? 0 : 1;
+        clip: true;
+        animate height {
+            duration: root.error == "" ? 0ms : Theme.motion-move;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        animate opacity {
+            duration: root.error == "" ? 0ms : Theme.motion-move;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        Text {
+            x: 0px;
+            y: 4px;
+            width: parent.width;
+            height: 16px;
+            text: root.error;
+            color: Theme.danger;
+            font-family: Theme.font;
+            font-size: Theme.text-caption;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component AccountPanel inherits DialogSurface {
+    in property <bool> signed-in: false;
+    in property <string> account-name;
+    in property <[AccountDevice]> devices;
+    in property <bool> busy: false;
+    in property <string> error-text;
+    in property <string> notice-text;
+
+    // Form state stays local: the panel is the only editor of these fields.
+    in-out property <string> username-input;
+    in-out property <string> password-input;
+    in-out property <bool> register-mode: false;
+    in-out property <string> new-device-id;
+    in-out property <string> new-device-note;
+
+    callback submit(string, string, bool);
+    callback refresh();
+    callback logout();
+    callback add-device(string, string);
+    callback remove-device(string);
+    callback connect-device(string);
+
+    // ---- shell: same names and types the main window already binds ---------
+    in property <string> title;
+    in property <string> close-label;
+    in property <bool> show-close-button: true;
+    in property <int> badge-count;
+    in property <string> badge-label;
+    in property <string> header-status;
+    in property <string> action-text;
+    in property <bool> action-enabled: true;
+    in property <string> caption;
+    out property <length> content-top:
+        root.inset + 28px + (root.caption == "" ? 0px : Theme.space-1 + 18px) + Theme.space-4;
+    callback action;
+    callback close;
+
+    title: root.signed-in ? "账号" : (root.register-mode ? "注册账号" : "登录");
+    caption: root.signed-in
+        ? "同一账号下的设备可以互相一键连接。"
+        : "登录后可在这台电脑上直接连接账号下的所有设备。";
+    close-label: "关闭";
+    badge-count: root.signed-in ? root.devices.length : 0;
+    badge-label: "已绑定设备";
+    header-status: root.busy ? "请稍候…" : "";
+
+    private property <length> inset: Theme.space-5;
+    private property <length> field-height: Theme.field-height;
+    private property <string> status-text: !root.signed-in ? root.notice-text
+        : root.error-text != "" ? root.error-text
+        : root.notice-text != "" ? root.notice-text
+        : root.busy ? "正在与账号服务器同步…" : "";
+    private property <bool> status-error: root.signed-in && root.error-text != "";
+
+    // ---- frame -------------------------------------------------------------
+    private property <length> action-y: root.height - root.inset - Theme.control-height;
+    private property <length> divider-y: root.action-y - Theme.space-4 - 1px;
+    private property <length> content-bottom: root.divider-y - Theme.space-4;
+    private property <length> body-bottom: root.content-bottom
+        - (root.status-text == "" ? 0px : 18px + Theme.space-2);
+
+    // ---- enter/leave: opacity only ----------------------------------------
+    private property <bool> revealed: false;
+    private property <bool> closing: false;
+    opacity: root.revealed ? 1 : 0;
+    animate opacity {
+        duration: root.revealed ? Theme.motion-panel : Theme.motion-move;
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    reveal-timer := Timer {
+        interval: 16ms;
+        running: !root.revealed && !root.closing;
+        triggered => { root.revealed = true; }
+    }
+    close-timer := Timer {
+        interval: Theme.motion-move;
+        running: root.closing;
+        triggered => { root.close(); }
+    }
+    public function begin-close() {
+        root.closing = true;
+        root.revealed = false;
+    }
+
+    // ---- header ------------------------------------------------------------
+    title-label := Text {
+        x: root.inset;
+        y: root.inset;
+        width: min(self.preferred-width, parent.width - 2 * root.inset - 48px);
+        height: 28px;
+        text: root.title;
+        color: Theme.ink;
+        font-family: Theme.font;
+        font-size: Theme.text-title;
+        font-weight: Theme.text-title-weight;
+        letter-spacing: Theme.text-title-tracking;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.badge-count > 0: Rectangle {
+        x: title-label.x + title-label.width + Theme.space-2;
+        y: root.inset + Theme.space-1;
+        width: max(24px, badge-text.preferred-width + 14px);
+        height: 20px;
+        border-radius: 10px;
+        background: Theme.wash-selected;
+        accessible-role: text;
+        accessible-label: root.badge-label;
+        badge-text := Text {
+            width: parent.width;
+            height: parent.height;
+            text: "" + root.badge-count;
+            color: Theme.accent;
+            font-family: Theme.font;
+            font-size: Theme.text-micro;
+            font-weight: Theme.text-micro-weight;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    if root.header-status != "": HintText {
+        x: parent.width - root.inset - (root.show-close-button ? 36px : 0px) - self.preferred-width;
+        y: root.inset;
+        height: 28px;
+        text: root.header-status;
+    }
+    if root.show-close-button: IconButton {
+        x: parent.width - root.inset - 28px;
+        y: root.inset;
+        width: 28px;
+        height: 28px;
+        icon: FontAwesomeIcons.xmark;
+        icon-size: Theme.icon-sm;
+        icon-color: Theme.ink-muted;
+        tooltip: root.close-label;
+        accessible-role: button;
+        accessible-label: root.close-label;
+        accessible-action-default => { root.begin-close(); }
+        clicked => { root.begin-close(); }
+    }
+    if root.caption != "": HintText {
+        x: root.inset;
+        y: root.inset + 28px + Theme.space-1;
+        width: parent.width - 2 * root.inset;
+        height: 20px;
+        text: root.caption;
+        overflow: elide;
+    }
+
+    // ---- Signed out --------------------------------------------------------
+    if !root.signed-in: VerticalLayout {
+        x: root.inset;
+        y: root.content-top;
+        width: parent.width - 2 * root.inset;
+        height: max(0px, root.body-bottom - root.content-top);
+        spacing: Theme.space-3;
+        alignment: start;
+
+        AccountField {
+            label: "用户名";
+            placeholder: root.register-mode ? "3–64 位，字母开头" : "账号名";
+            text <=> root.username-input;
+            invalid: root.error-text != "";
+        }
+        AccountField {
+            label: "密码";
+            placeholder: root.register-mode ? "至少 8 位" : "账号密码";
+            text <=> root.password-input;
+            password: true;
+            invalid: root.error-text != "";
+            error: root.error-text;
+            accepted => {
+                if !root.busy {
+                    root.submit(root.username-input, root.password-input, root.register-mode);
+                }
+            }
+        }
+        Rectangle { height: Theme.space-1; }
+        PrimaryButton {
+            height: Theme.control-height;
+            text: root.busy ? (root.register-mode ? "注册中…" : "登录中…")
+                : (root.register-mode ? "注册并登录" : "登录");
+            enabled: !root.busy && root.username-input != "" && root.password-input != "";
+            clicked => {
+                root.submit(root.username-input, root.password-input, root.register-mode);
+            }
+        }
+        Rectangle {
+            height: Theme.control-height-sm;
+            HorizontalLayout {
+                alignment: center;
+                TextButton {
+                    text: root.register-mode ? "已有账号？回到登录" : "还没有账号？去注册";
+                    enabled: !root.busy;
+                    clicked => { root.register-mode = !root.register-mode; }
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+
+    // ---- Signed in ---------------------------------------------------------
+    if root.signed-in: VerticalLayout {
+        x: root.inset;
+        y: root.content-top;
+        width: parent.width - 2 * root.inset;
+        height: max(0px, root.body-bottom - root.content-top);
+        spacing: Theme.space-3;
+        alignment: start;
+
+        account-row := Rectangle {
+            height: Theme.row-height;
+            Rectangle {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: Theme.surface-sunken;
+                Text {
+                    text: FontAwesomeIcons.user-secret;
+                    color: Theme.ink-muted;
+                    font-family: "Font Awesome 6 Free";
+                    font-weight: 900;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+            logout-link := TextButton {
+                x: parent.width - self.width;
+                y: (parent.height - self.height) / 2;
+                text: "退出登录";
+                enabled: !root.busy;
+                clicked => { root.logout(); }
+            }
+            Text {
+                x: 28px + Theme.space-3;
+                y: 0px;
+                width: logout-link.x - self.x - Theme.space-3;
+                height: parent.height;
+                text: root.account-name;
+                color: Theme.ink;
+                font-family: Theme.font;
+                font-size: Theme.text-body;
+                font-weight: Theme.text-label-weight;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Hairline { }
+
+        section-row := Rectangle {
+            height: 24px;
+            Heading {
+                x: 0px;
+                y: 0px;
+                width: parent.width - 72px;
+                height: parent.height;
+                text: "我的设备";
+                vertical-alignment: center;
+            }
+            refresh-link := TextButton {
+                x: parent.width - self.width;
+                y: (parent.height - self.height) / 2;
+                text: "刷新";
+                enabled: !root.busy;
+                clicked => { root.refresh(); }
+            }
+        }
+
+        list-area := Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+
+            if root.devices.length == 0: HintText {
+                width: parent.width;
+                height: parent.height;
+                text: root.busy ? "正在加载设备…" : "还没有绑定设备，在下方输入 9 位 ID 添加。";
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            device-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                viewport-width: self.visible-width;
+                viewport-height: device-list.preferred-height;
+                horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: as-needed;
+                device-list := VerticalLayout {
+                    width: device-scroll.visible-width;
+                    spacing: 0px;
+                    for device[index] in root.devices: Rectangle {
+                        height: Theme.row-height;
+                        StatusDot {
+                            x: 0px;
+                            y: (parent.height - self.height) / 2;
+                            dot-color: device.online ? Theme.success : Theme.ink-subtle;
+                        }
+                        remove-link := TextButton {
+                            x: parent.width - self.width;
+                            y: (parent.height - self.height) / 2;
+                            text: "移除";
+                            danger: true;
+                            enabled: !root.busy;
+                            accessible-role: button;
+                            accessible-label: "移除 " + device.id;
+                            clicked => { root.remove-device(device.id); }
+                        }
+                        connect-link := TextButton {
+                            x: remove-link.x - self.width - Theme.space-3;
+                            y: (parent.height - self.height) / 2;
+                            text: "连接";
+                            enabled: !root.busy;
+                            accessible-role: button;
+                            accessible-label: "连接 " + device.id;
+                            clicked => { root.connect-device(device.id); }
+                        }
+                        Text {
+                            x: 14px;
+                            y: 4px;
+                            width: connect-link.x - self.x - Theme.space-2;
+                            height: 20px;
+                            text: device.note != "" ? device.note : "设备 " + device.id;
+                            color: Theme.ink;
+                            font-family: Theme.font;
+                            font-size: Theme.text-body;
+                            font-weight: Theme.text-label-weight;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        id-label := Text {
+                            x: 14px;
+                            y: 23px;
+                            width: self.preferred-width;
+                            height: 20px;
+                            text: device.id;
+                            color: Theme.ink-muted;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.text-body;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        HintText {
+                            x: id-label.x + id-label.width + Theme.space-1;
+                            y: 23px;
+                            width: connect-link.x - self.x - Theme.space-2;
+                            height: 16px;
+                            text: "· " + device.status + (device.detail != "" ? " · " + device.detail : "");
+                            overflow: elide;
+                        }
+                        if index < root.devices.length - 1: Hairline {
+                            y: parent.height - 1px;
+                        }
+                    }
+                }
+            }
+        }
+
+        add-row := Rectangle {
+            height: Theme.field-height;
+            RoundedLineEdit {
+                x: 0px;
+                y: 0px;
+                width: 96px;
+                height: parent.height;
+                text <=> root.new-device-id;
+                placeholder-text: "9 位设备 ID";
+                input-type: InputType.number;
+                font-size: Theme.text-body;
+                surrounding-background: Theme.surface-raised;
+                normal-outline-color: Theme.border-strong;
+            }
+            RoundedLineEdit {
+                x: 96px + Theme.space-2;
+                y: 0px;
+                width: parent.width - self.x - 76px - Theme.space-2;
+                height: parent.height;
+                text <=> root.new-device-note;
+                placeholder-text: "备注（可选）";
+                font-size: Theme.text-body;
+                surrounding-background: Theme.surface-raised;
+                normal-outline-color: Theme.border-strong;
+                accepted => {
+                    if !root.busy {
+                        root.add-device(root.new-device-id, root.new-device-note);
+                    }
+                }
+            }
+            SecondaryButton {
+                x: parent.width - 76px;
+                y: (parent.height - self.height) / 2;
+                width: 76px;
+                text: "添加";
+                enabled: !root.busy;
+                clicked => { root.add-device(root.new-device-id, root.new-device-note); }
+            }
+        }
+    }
+
+    // ---- State line: one caption line, never a second window ---------------
+    if root.status-text != "": Text {
+        x: root.inset;
+        y: root.content-bottom - 18px;
+        width: parent.width - 2 * root.inset;
+        height: 16px;
+        text: root.status-text;
+        color: root.status-error ? Theme.danger : Theme.ink-muted;
+        font-family: Theme.font;
+        font-size: Theme.text-caption;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    // ---- Action row: hairline above, one secondary close ------------------
+    footer := Rectangle {
+        x: 0px;
+        y: root.divider-y;
+        width: 100%;
+        height: 1px;
+        background: Theme.hairline;
+        accessible-role: none;
+    }
+    action-row := HorizontalLayout {
+        x: root.inset;
+        y: root.action-y;
+        width: parent.width - 2 * root.inset;
+        height: Theme.control-height;
+        alignment: end;
+        spacing: Theme.space-2;
+        SecondaryButton {
+            text: root.close-label != "" ? root.close-label : "关闭";
+            clicked => { root.begin-close(); }
+        }
+    }
+}

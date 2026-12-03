@@ -1,10 +1,14 @@
-import { SurfaceSeparator, FlatSurface, UiSurface } from "ui_surface.slint";
-import { ScrollView, TextEdit } from "std-widgets.slint";
-import { SettingsDialog, SettingsButton } from "settings_controls.slint";
-import { WorkbenchStyle } from "workbench_controls.slint";
-import { UiRadius } from "ui_radius.slint";
+// About: licence notices, third-party components and source links.
+// Structure: one dialog frame, then flat rows separated by hairlines. Document
+// text is set at a 62-character measure so long notices stay readable.
+import { ScrollView } from "std-widgets.slint";
+import {
+    DialogSurface, PrimaryButton, SecondaryButton, Heading, HintText,
+    IconButton, FontAwesomeIcons,
+} from "common.slint";
+import { Hairline } from "ui_surface.slint";
+import { Theme } from "ui_theme.slint";
 import { GalleryStrings } from "device_strings.slint";
-import { FontAwesomeIcons, ControlStyle } from "common.slint";
 import "../assets/fonts/message_spacing.ttf";
 
 export enum AboutPage { overview, components, component, document, source }
@@ -28,28 +32,187 @@ export global AboutStrings {
     out property <string> special-sponsors: GalleryStrings.texts[212];
 }
 
-export component AboutNavigationGroup inherits FlatSurface {
-    height: rows.preferred-height + 2px;
-    background: WorkbenchStyle.surface;
-    border-radius: UiRadius.control;
-    outline-color: UiSurface.edge;
-    clip: true;
+// Shared dialog frame: title (20/500) + one caption line, a status line, a
+// hairline and a right-aligned action row with one outline and one accent
+// button. Enters on opacity only (250ms), leaves on opacity (200ms).
+component PanelShell inherits DialogSurface {
+    in property <string> title;
+    in property <string> caption;
+    in property <string> close-label;
+    in property <bool> show-close-button: true;
+    in property <int> badge-count;
+    in property <string> badge-label;
+    in property <string> header-status;
+    in property <string> action-text;
+    in property <bool> action-enabled: true;
+    in property <string> status-text;
+    in property <bool> status-danger: false;
+    // Screens whose secondary action navigates (back) must not fade out first.
+    in property <bool> fade-on-close: true;
+
+    out property <length> inset: Theme.space-5;
+    out property <length> content-top: root.inset + 28px
+        + (root.caption == "" ? 0px : Theme.space-1 + 18px) + Theme.space-3;
+    out property <length> action-y: root.height - root.inset - Theme.control-height;
+    out property <length> divider-y: root.action-y - Theme.space-3 - 1px;
+    out property <length> content-bottom: root.divider-y - Theme.space-3
+        - (root.status-text == "" ? 0px : 18px + Theme.space-2);
+
+    callback action;
+    callback close;
+
+    private property <bool> revealed: false;
+    private property <bool> closing: false;
+    opacity: root.revealed ? 1 : 0;
+    animate opacity {
+        duration: root.revealed ? Theme.motion-panel : Theme.motion-move;
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    reveal-timer := Timer {
+        interval: 16ms;
+        running: !root.revealed && !root.closing;
+        triggered => { root.revealed = true; }
+    }
+    close-timer := Timer {
+        interval: Theme.motion-move;
+        running: root.closing;
+        triggered => { root.close(); }
+    }
+    public function begin-close() {
+        root.closing = true;
+        root.revealed = false;
+    }
+
+    title-label := Text {
+        x: root.inset;
+        y: root.inset;
+        width: min(self.preferred-width, parent.width - 2 * root.inset - 48px);
+        height: 28px;
+        text: root.title;
+        color: Theme.ink;
+        font-family: Theme.font;
+        font-size: Theme.text-title;
+        font-weight: Theme.text-title-weight;
+        letter-spacing: Theme.text-title-tracking;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.badge-count > 0: Rectangle {
+        x: title-label.x + title-label.width + Theme.space-2;
+        y: root.inset + Theme.space-1;
+        width: max(24px, badge-text.preferred-width + 14px);
+        height: 20px;
+        border-radius: 10px;
+        background: Theme.wash-selected;
+        accessible-role: text;
+        accessible-label: root.badge-label;
+        badge-text := Text {
+            width: parent.width;
+            height: parent.height;
+            text: "" + root.badge-count;
+            color: Theme.accent;
+            font-family: Theme.font;
+            font-size: Theme.text-micro;
+            font-weight: Theme.text-micro-weight;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    if root.header-status != "": HintText {
+        x: parent.width - root.inset - (root.show-close-button ? 36px : 0px) - self.preferred-width;
+        y: root.inset;
+        height: 28px;
+        text: root.header-status;
+    }
+    if root.show-close-button: IconButton {
+        x: parent.width - root.inset - 28px;
+        y: root.inset;
+        width: 28px;
+        height: 28px;
+        icon: FontAwesomeIcons.xmark;
+        icon-size: Theme.icon-sm;
+        icon-color: Theme.ink-muted;
+        tooltip: root.close-label;
+        accessible-role: button;
+        accessible-label: root.close-label;
+        accessible-action-default => { root.begin-close(); }
+        clicked => { root.begin-close(); }
+    }
+    if root.caption != "": HintText {
+        x: root.inset;
+        y: root.inset + 28px + Theme.space-1;
+        width: parent.width - 2 * root.inset;
+        height: 20px;
+        text: root.caption;
+        overflow: elide;
+    }
+    if root.status-text != "": Text {
+        x: root.inset;
+        y: root.content-bottom - 18px;
+        width: parent.width - 2 * root.inset;
+        height: 16px;
+        text: root.status-text;
+        color: root.status-danger ? Theme.danger : Theme.ink-muted;
+        font-family: Theme.font;
+        font-size: Theme.text-caption;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    footer := Rectangle {
+        x: 0px;
+        y: root.divider-y;
+        width: 100%;
+        height: 1px;
+        background: Theme.hairline;
+        accessible-role: none;
+    }
+    action-row := HorizontalLayout {
+        x: root.inset;
+        y: root.action-y;
+        width: parent.width - 2 * root.inset;
+        height: Theme.control-height;
+        alignment: end;
+        spacing: Theme.space-2;
+        if root.action-text != "": PrimaryButton {
+            text: root.action-text;
+            enabled: root.action-enabled;
+            clicked => { root.action(); }
+        }
+        SecondaryButton {
+            text: root.close-label != "" ? root.close-label : "Close";
+            clicked => {
+                if root.fade-on-close { root.begin-close(); } else { root.close(); }
+            }
+        }
+    }
+    @children
+}
+
+// A group of rows. Flat: the group is delimited by hairlines, not by a card.
+export component AboutNavigationGroup inherits Rectangle {
+    height: rows.preferred-height + 1px;
+    background: transparent;
     rows := VerticalLayout {
-        x: 1px; y: 1px; width: parent.width - 2px;
-        height: self.preferred-height; padding: 0px; spacing: 0px;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: self.preferred-height;
+        padding: 0px;
+        spacing: 0px;
         @children
     }
+    Hairline { y: parent.height - 1px; }
 }
 
+// One hairline between two rows of the same group.
 export component AboutRowSeparator inherits Rectangle {
     height: 1px;
-    SurfaceSeparator {
-        x: 14px; width: parent.width - 30px; height: 1px;
-        outline-color: UiSurface.separator;
-    }
+    background: Theme.hairline;
 }
 
-export component AboutNavigationRow inherits FlatSurface {
+// A row that opens something: 44px, title 13/500, caption below, glyph right.
+export component AboutNavigationRow inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
     in property <string> icon;
@@ -62,10 +225,10 @@ export component AboutNavigationRow inherits FlatSurface {
     callback clicked;
     min-width: 0px;
     min-height: max(root.has-logo ? 56px : 44px, labels.preferred-height + 20px);
-    background: touch.pressed ? WorkbenchStyle.pressed-surface
-        : touch.has-hover ? WorkbenchStyle.hover-surface : WorkbenchStyle.surface;
-    border-radius: root.grouped ? 0px : UiRadius.control;
-    outline-enabled: !root.grouped; outline-color: UiSurface.edge;
+    background: !root.enabled ? transparent
+        : touch.pressed ? Theme.wash-press
+        : touch.has-hover ? Theme.wash-hover : transparent;
+    border-radius: root.grouped ? 0px : Theme.radius-sm;
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: button;
     accessible-label: root.title + (root.subtitle != "" ? ", " + root.subtitle : "")
@@ -73,52 +236,89 @@ export component AboutNavigationRow inherits FlatSurface {
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     if root.has-logo: Image {
-        x: 10px; y: (parent.height - self.height) / 2;
-        width: 36px; height: self.width;
-        source: root.logo; image-fit: contain;
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: 44px;
+        height: 44px;
+        source: root.logo;
+        image-fit: contain;
         accessible-role: none;
     }
     if !root.has-logo && root.icon != "": Rectangle {
-        x: 12px; y: (parent.height - self.height) / 2;
-        width: 28px; height: 28px;
-        border-radius: UiRadius.control;
-        background: ControlStyle.surface;
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: 28px;
+        height: 28px;
+        border-radius: Theme.radius-sm;
+        background: Theme.surface-sunken;
         Text {
-            text: root.icon; font-family: "Font Awesome 6 Free"; font-weight: 900;
-            font-size: 13px; color: ControlStyle.icon;
-            horizontal-alignment: center; vertical-alignment: center;
+            text: root.icon;
+            font-family: "Font Awesome 6 Free";
+            font-weight: 900;
+            font-size: 13px;
+            color: Theme.ink-muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
             accessible-role: none;
         }
     }
     labels := VerticalLayout {
-        x: root.has-logo ? 54px : root.icon != "" ? 52px : 14px;
+        x: root.has-logo ? 68px : root.icon != "" ? 52px : 0px;
         y: (parent.height - self.height) / 2;
         width: parent.width - self.x - 36px - (root.detail != "" ? detail-label.width + 12px : 0px);
-        height: self.preferred-height; spacing: 4px;
-        Text { text: root.title; color: WorkbenchStyle.text; font-size: 13px; wrap: word-wrap; }
+        height: self.preferred-height;
+        spacing: Theme.space-1;
+        Text {
+            text: root.title;
+            color: Theme.ink;
+            font-family: Theme.font;
+            font-size: Theme.text-label;
+            font-weight: Theme.text-label-weight;
+            wrap: word-wrap;
+        }
         if root.subtitle != "": Text {
-            text: root.subtitle; color: WorkbenchStyle.muted; font-size: 11px; wrap: word-wrap;
+            text: root.subtitle;
+            color: Theme.ink-muted;
+            font-family: Theme.font;
+            font-size: Theme.text-caption;
+            wrap: word-wrap;
         }
     }
     detail-label := Text {
-        x: parent.width - self.width - 36px; height: parent.height;
+        x: parent.width - self.width - 30px;
+        y: (parent.height - self.height) / 2;
         width: min(100px, self.preferred-width);
-        text: root.detail; color: WorkbenchStyle.muted; font-size: 11px;
-        vertical-alignment: center; overflow: elide;
+        height: 16px;
+        text: root.detail;
+        color: Theme.ink-muted;
+        font-family: Theme.font;
+        font-size: Theme.text-caption;
+        vertical-alignment: center;
+        overflow: elide;
         accessible-role: none;
     }
     Text {
-        x: parent.width - 30px; width: 18px; height: parent.height;
+        x: parent.width - 22px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
         text: root.external ? FontAwesomeIcons.arrow-up-right-from-square : FontAwesomeIcons.angle-right;
-        font-family: "Font Awesome 6 Free"; font-weight: 900;
-        color: touch.has-hover ? WorkbenchStyle.accent : WorkbenchStyle.muted;
-        font-size: 11px; vertical-alignment: center; horizontal-alignment: center;
+        font-family: "Font Awesome 6 Free";
+        font-weight: 900;
+        color: touch.has-hover && root.enabled ? Theme.ink : Theme.ink-subtle;
+        font-size: Theme.text-micro;
+        vertical-alignment: center;
+        horizontal-alignment: center;
         accessible-role: none;
     }
-    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
-export component AboutPanel inherits SettingsDialog {
+export component AboutPanel inherits PanelShell {
     show-close-button: false;
     in-out property <AboutPage> page: AboutPage.components;
     in-out property <int> component-index: 0;
@@ -131,118 +331,200 @@ export component AboutPanel inherits SettingsDialog {
     private property <AboutComponent> selected: root.components[root.component-index];
     callback back;
     callback open-link(string);
+    // Reading measure: 13px body at <= 62 characters per line.
+    private property <length> measure: min(root.width - 2 * root.inset, 384px);
     title: root.page == AboutPage.components ? AboutStrings.components
         : root.page == AboutPage.source ? AboutStrings.source
         : root.page == AboutPage.document ? AboutStrings.notices
         : root.selected.name;
+    caption: root.page == AboutPage.document
+        ? root.selected.documents[root.document-index].title
+        : root.revision != "" ? "rev " + root.revision : "";
+    // The one secondary action of a read-only screen: go back one level.
+    close-label: AboutStrings.back;
+    close => { root.back(); };
+    fade-on-close: false;
+    forward-focus: document-keys;
 
     if root.page != AboutPage.document: ScrollView {
-        x: 24px; y: root.content-top; width: parent.width - 48px + 22px;
-        height: footer.y - self.y - 16px;
+        x: root.inset;
+        y: root.content-top;
+        width: parent.width - 2 * root.inset + 22px;
+        height: max(0px, root.content-bottom - root.content-top);
         viewport-width: self.visible-width;
         viewport-height: content.preferred-height;
         horizontal-scrollbar-policy: always-off;
         vertical-scrollbar-policy: as-needed;
         content := VerticalLayout {
-            width: parent.width; height: self.preferred-height;
-            padding: 0px; padding-right: 22px; spacing: 10px;
+            width: parent.width;
+            height: self.preferred-height;
+            padding: 0px;
+            padding-right: 22px;
+            spacing: Theme.space-3;
+            alignment: start;
+
             if root.page == AboutPage.components: VerticalLayout {
-                padding: 0px; spacing: 10px;
-                Text {
-                    text: GalleryStrings.texts[136];
-                    color: WorkbenchStyle.muted; font-size: 12px; wrap: word-wrap;
-                }
-                Rectangle {
-                    height: notice.preferred-height + 32px;
-                    background: WorkbenchStyle.field-surface; border-radius: UiRadius.control;
-                    notice := VerticalLayout {
-                        x: 16px; y: 16px; width: parent.width - 32px;
-                        height: self.preferred-height; spacing: 12px;
-                        Text { text: GalleryStrings.texts[137]; color: WorkbenchStyle.text; font-size: 14px; font-weight: 600; }
-                        Text {
-                            text: GalleryStrings.texts[138];
-                            color: WorkbenchStyle.muted; font-size: 13px; wrap: word-wrap;
-                            font-family: "CrossDesk Message Spacing";
-                        }
-                        Text {
-                            text: "(c) Copyright 2009 - 2012 INRIA - All rights reserved";
-                            color: WorkbenchStyle.muted; font-size: 11px; wrap: word-wrap;
-                            font-family: "CrossDesk Message Spacing";
-                        }
-                        if root.openfec-index >= 0: AboutNavigationRow {
-                            title: GalleryStrings.texts[139];
-                            clicked => { root.component-index = root.openfec-index; root.page = AboutPage.component; }
-                        }
+                padding: 0px;
+                spacing: Theme.space-3;
+                HintText { text: GalleryStrings.texts[136]; wrap: word-wrap; }
+                VerticalLayout {
+                    padding: 0px;
+                    spacing: Theme.space-2;
+                    Text {
+                        text: GalleryStrings.texts[137];
+                        color: Theme.ink;
+                        font-family: Theme.font;
+                        font-size: Theme.text-label;
+                        font-weight: Theme.text-label-weight;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: GalleryStrings.texts[138];
+                        color: Theme.ink-muted;
+                        font-family: "CrossDesk Message Spacing";
+                        font-size: Theme.text-body;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "(c) Copyright 2009 - 2012 INRIA - All rights reserved";
+                        color: Theme.ink-subtle;
+                        font-family: "CrossDesk Message Spacing";
+                        font-size: Theme.text-micro;
+                        wrap: word-wrap;
+                    }
+                    if root.openfec-index >= 0: AboutNavigationRow {
+                        title: GalleryStrings.texts[139];
+                        clicked => { root.component-index = root.openfec-index; root.page = AboutPage.component; }
                     }
                 }
-                for component[index] in root.components: VerticalLayout {
-                    padding: 0px; spacing: 0px;
-                    if component.id != "crossdesk" && component.id != "openfec": AboutNavigationRow {
-                        title: component.name;
-                        subtitle: component.version + " · " + component.license;
-                        clicked => { root.component-index = index; root.page = AboutPage.component; }
+                Hairline { }
+                AboutNavigationGroup {
+                    for component[index] in root.components: VerticalLayout {
+                        padding: 0px;
+                        spacing: 0px;
+                        if component.id != "crossdesk" && component.id != "openfec": AboutNavigationRow {
+                            grouped: true;
+                            title: component.name;
+                            subtitle: component.version + " · " + component.license;
+                            clicked => { root.component-index = index; root.page = AboutPage.component; }
+                        }
                     }
                 }
             }
             if root.page == AboutPage.component: VerticalLayout {
-                padding: 0px; spacing: 12px;
-                Text { text: root.selected.version + " · " + root.selected.license; color: WorkbenchStyle.muted; font-size: 12px; wrap: word-wrap; }
-                AboutNavigationRow {
-                    title: AboutStrings.view-source; external: true;
-                    clicked => { root.open-link(root.selected.source-url); }
+                padding: 0px;
+                spacing: Theme.space-3;
+                HintText {
+                    text: root.selected.version + " · " + root.selected.license;
+                    wrap: word-wrap;
                 }
-                Text { text: AboutStrings.notices; color: WorkbenchStyle.text; font-size: 13px; font-weight: 600; }
-                for document[index] in root.selected.documents: AboutNavigationRow {
-                    title: document.title;
-                    clicked => { root.document-index = index; root.page = AboutPage.document; }
+                AboutNavigationGroup {
+                    AboutNavigationRow {
+                        grouped: true;
+                        title: AboutStrings.view-source;
+                        external: true;
+                        clicked => { root.open-link(root.selected.source-url); }
+                    }
                 }
-                if root.selected.documents.length == 0: Text {
+                Heading { text: AboutStrings.notices; }
+                if root.selected.documents.length == 0: HintText {
                     text: GalleryStrings.texts[140];
-                    color: WorkbenchStyle.muted; font-size: 12px; wrap: word-wrap;
+                    wrap: word-wrap;
+                }
+                AboutNavigationGroup {
+                    for document[index] in root.selected.documents: VerticalLayout {
+                        padding: 0px;
+                        spacing: 0px;
+                        AboutNavigationRow {
+                            grouped: true;
+                            title: document.title;
+                            clicked => { root.document-index = index; root.page = AboutPage.document; }
+                        }
+                    }
                 }
             }
             if root.page == AboutPage.source: VerticalLayout {
-                padding: 0px; spacing: 12px;
-                Text {
+                padding: 0px;
+                spacing: Theme.space-3;
+                HintText {
                     text: root.revision != "" ? GalleryStrings.texts[141] + root.revision
                         : GalleryStrings.texts[142];
-                    color: WorkbenchStyle.text; font-size: 13px; wrap: word-wrap;
+                    wrap: word-wrap;
                 }
-                AboutNavigationRow { title: AboutStrings.view-source; external: true; clicked => { root.open-link(root.source-url); } }
-                AboutNavigationRow {
-                    title: GalleryStrings.texts[143]; external: true;
-                    clicked => { root.open-link(root.build-url); }
-                }
-                AboutNavigationRow {
-                    title: GalleryStrings.texts[144]; external: true;
-                    clicked => { root.open-link("https://crossdesk.cn"); }
+                AboutNavigationGroup {
+                    AboutNavigationRow {
+                        grouped: true;
+                        title: AboutStrings.view-source;
+                        external: true;
+                        clicked => { root.open-link(root.source-url); }
+                    }
+                    AboutNavigationRow {
+                        grouped: true;
+                        title: GalleryStrings.texts[143];
+                        external: true;
+                        clicked => { root.open-link(root.build-url); }
+                    }
+                    AboutNavigationRow {
+                        grouped: true;
+                        title: GalleryStrings.texts[144];
+                        external: true;
+                        clicked => { root.open-link("https://github.com/HSOS6/crossdesk"); }
+                    }
                 }
             }
         }
     }
+
+    // ---- long-form document: 13px on a 20px leading, 62-character measure ---
     if root.page == AboutPage.document: VerticalLayout {
-        x: 24px; y: root.content-top; width: parent.width - 48px;
-        height: footer.y - self.y - 16px; spacing: 12px;
-        Text { text: root.selected.documents[root.document-index].title; color: WorkbenchStyle.text; font-size: 13px; font-weight: 600; wrap: word-wrap; }
-        TextEdit {
-            text: root.selected.documents[root.document-index].text;
-            read-only: true; wrap: word-wrap; font-size: 14px;
-            // Use the same 1.5em line spacing as other long-form reading views.
-            font-family: "CrossDesk Message Spacing";
+        x: (parent.width - root.measure) / 2;
+        y: root.content-top;
+        width: root.measure;
+        height: max(0px, root.content-bottom - root.content-top);
+        padding: 0px;
+        spacing: Theme.space-3;
+        alignment: start;
+        Text {
+            text: root.selected.documents[root.document-index].title;
+            color: Theme.ink;
+            font-family: Theme.font;
+            font-size: Theme.text-label;
+            font-weight: Theme.text-label-weight;
+            wrap: word-wrap;
+        }
+        Hairline { }
+        document-scroll := ScrollView {
+            width: parent.width;
             vertical-stretch: 1;
-            key-pressed(event) => {
-                if event.text == Key.Escape { root.back(); return accept; }
-                return reject;
+            viewport-width: self.visible-width;
+            viewport-height: document-column.preferred-height;
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: as-needed;
+            document-column := VerticalLayout {
+                width: document-scroll.visible-width;
+                padding: 0px;
+                padding-bottom: Theme.space-2;
+                spacing: 0px;
+                Text {
+                    text: root.selected.documents[root.document-index].text;
+                    color: Theme.ink-muted;
+                    // 1.5em metrics give the 13px text a 20px leading.
+                    font-family: "CrossDesk Message Spacing";
+                    font-size: Theme.text-body;
+                    wrap: word-wrap;
+                }
             }
         }
     }
-    footer := VerticalLayout {
-        x: 24px; y: parent.height - self.height - 24px;
-        width: parent.width - 48px; height: self.preferred-height; spacing: 12px;
-        SurfaceSeparator { height: 1px; outline-color: UiSurface.separator; }
-        HorizontalLayout {
-            alignment: end;
-            SettingsButton { text: AboutStrings.back; clicked => { root.back(); } }
+    document-keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if root.page == AboutPage.document && event.text == Key.Escape {
+                root.back();
+                return accept;
+            }
+            return reject;
         }
     }
 }

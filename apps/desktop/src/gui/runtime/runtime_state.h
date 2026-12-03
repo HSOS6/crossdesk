@@ -8,6 +8,7 @@
 #define _RUNTIME_STATE_H_
 
 #include <stream_names.h>
+#include "connection_intent.h"
 
 #include <atomic>
 #include <chrono>
@@ -72,7 +73,10 @@ struct RecentConnectionsState {
 };
 
 struct PeerState {
-  MiniRtcSignalStatus signal_status_ = MiniRtcSignalStatus::MiniRtcSignalClosed;
+  // Signaling callbacks arrive on transport threads; runtime/UI readers use the
+  // latest status for bounded network recovery and presentation.
+  std::atomic<MiniRtcSignalStatus> signal_status_{
+      MiniRtcSignalStatus::MiniRtcSignalClosed};
   std::string signal_status_str_;
   std::atomic<bool> signal_connected_{false};
   MiniRtcPeerPtr *peer_ = nullptr;
@@ -155,7 +159,7 @@ struct UserSettingsState {
   char connection_login_identity_[17] = "";
   int language_button_value_ = 0;
   int video_encode_format_button_value_ = 0;
-  char signal_server_ip_[256] = "api.crossdesk.cn";
+  char signal_server_ip_[256] = "8.152.212.43";
   char signal_server_port_[6] = "9099";
   bool enable_self_hosted_ = false;
   int language_button_value_last_ = 0;
@@ -175,7 +179,8 @@ struct UserSettingsState {
 
 struct PasswordChangeState {
   enum class CredentialRecoveryAction {
-    Idle, RetryActive, PromotePending, ClearPending, ResumePending
+    Idle, RetryActive, PromotePending, ClearPending, ResumePending,
+    ResetDeviceIdentity
   };
   std::mutex password_change_mutex_;
   uint64_t next_password_change_request_id_ = 0;
@@ -190,6 +195,9 @@ struct PasswordChangeState {
   std::string password_change_error_;
   bool credential_recovery_in_progress_ = false;
   bool credential_recovery_attempt_pending_ = false;
+  // Bounds re-registration after a signing-key rejection so a persistent server
+  // rejection cannot delete a freshly issued identity in a tight loop.
+  int device_identity_resets_ = 0;
   CredentialRecoveryAction credential_recovery_action_ = CredentialRecoveryAction::Idle;
 };
 
@@ -205,7 +213,7 @@ struct ConnectionState {
   struct PendingReconnect {
     std::string password;
     bool remember_password = false;
-    bool background = false;
+    ConnectionIntent intent = ConnectionIntent::Desktop;
   };
   std::unordered_map<std::string, PendingReconnect> pending_reconnects_;
 
@@ -238,6 +246,7 @@ struct ConnectionState {
   std::string pending_presence_remote_id_;
   std::string pending_presence_password_;
   bool pending_presence_remember_password_ = false;
+  ConnectionIntent pending_presence_intent_ = ConnectionIntent::Desktop;
 };
 
 struct RuntimeState : InfrastructureState,

@@ -1,8 +1,60 @@
-import { SurfaceSeparator, FlatSurface, UiSurface } from "ui_surface.slint";
-import { UiRadius } from "ui_radius.slint";
-import { CompactButton, FontAwesomeIcons, ControlStyle } from "common.slint";
+// Toolbar/card menu: one trigger plus a floating list of 28px rows.
+//
+// The trigger is a stroked button (or a bare icon button in compact form); the
+// list is the only shadowed layer here. Every colour, size and duration is a
+// Theme token, and the rows are separated by a single hairline.
+import { Floating, Divider, BtnOutline, IconBtn } from "primitives.slint";
+import { Theme } from "ui_theme.slint";
 
 export struct GalleryMenuItem { label: string, enabled: bool }
+
+// One menu row: 28px (24px when compact), optional leading glyph, danger tone
+// for a destructive entry. Press feedback lands on pointer-down.
+component MenuEntry inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph: "";
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    in property <bool> current: false;
+    in property <length> row-height: Theme.control-height;
+    in property <bool> compact: false;
+    callback clicked;
+
+    height: root.row-height;
+    border-radius: Theme.radius-xs;
+    background: !root.enabled ? transparent
+        : entry-touch.pressed ? Theme.wash-press
+        : entry-touch.has-hover || root.current ? Theme.wash-hover
+        : transparent;
+    animate background { duration: Theme.motion-press; easing: ease; }
+
+    if root.glyph != "": Text {
+        x: root.compact ? Theme.space-2 : Theme.space-2 + 2px;
+        width: Theme.icon-sm; height: parent.height;
+        text: root.glyph;
+        color: !root.enabled ? Theme.ink-subtle : root.danger ? Theme.danger : Theme.ink-muted;
+        font-family: "Font Awesome 6 Free"; font-weight: 900;
+        font-size: root.compact ? 10px : 11px;
+        horizontal-alignment: center; vertical-alignment: center;
+        accessible-role: none;
+    }
+    Text {
+        x: root.glyph == "" ? Theme.space-2 : (root.compact ? Theme.space-2 + 18px : Theme.space-2 + 22px);
+        width: parent.width - self.x - Theme.space-2;
+        height: parent.height;
+        text: root.label;
+        color: !root.enabled ? Theme.ink-subtle : root.danger ? Theme.danger : Theme.ink;
+        font-family: Theme.font;
+        font-size: root.compact ? Theme.text-caption : Theme.text-body;
+        vertical-alignment: center; overflow: elide;
+        accessible-role: none;
+    }
+    entry-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
 
 export component GalleryMenuButton inherits Rectangle {
     in property <string> text;
@@ -13,19 +65,21 @@ export component GalleryMenuButton inherits Rectangle {
     in property <bool> compact-menu: false;
     in property <length> menu-width: 200px;
     in property <length> horizontal-padding: 12px;
+    // Compact triggers paint one glyph; callers may swap it per toolbar.
+    in property <string> trigger-glyph: "\u{f141}";
     out property <length> preferred-button-width: ceil(button-label.preferred-width / 1px) * 1px + root.horizontal-padding * 2 + 18px;
     in property <[GalleryMenuItem]> items;
     in property <[string]> item-icons;
     in property <int> destructive-index: -1;
     out property <bool> menu-open: popup.is-open;
-    private property <length> row-height: root.compact-menu ? 24px : 30px;
-    private property <length> menu-padding: root.compact-menu ? 3px : 4px;
-    private property <length> divider-spacing: root.compact-menu ? 5px : 7px;
+    private property <length> row-height: root.compact-menu ? Theme.control-height-sm : Theme.control-height;
+    private property <length> menu-padding: Theme.space-1;
+    private property <length> menu-height: root.items.length * root.row-height + root.menu-padding * 2;
     private property <int> current-index: 0;
     callback opened;
     callback selected(int);
 
-    height: 24px;
+    height: Theme.control-height;
     forward-focus: trigger-focus;
     accessible-role: button;
     accessible-label: root.text;
@@ -69,93 +123,82 @@ export component GalleryMenuButton inherits Rectangle {
     trigger-focus := FocusScope {
         enabled: root.enabled;
         key-pressed(event) => { return root.handle-key(event); }
-        if !root.compact-trigger: CompactButton {
+        if !root.compact-trigger: BtnOutline {
             width: parent.width; height: parent.height;
-            border-radius: UiRadius.control;
-            enabled: root.enabled; primary: root.primary;
+            text: ""; enabled: root.enabled;
+            clicked => { trigger-focus.focus(); root.open-menu(); }
+        }
+        if root.compact-trigger: IconBtn {
+            width: parent.width; height: parent.height;
+            glyph: root.trigger-glyph;
+            enabled: root.enabled;
+            active: popup.is-open;
+            tone: Theme.ink-muted;
             clicked => { trigger-focus.focus(); root.open-menu(); }
         }
         button-label := Text {
             visible: !root.compact-trigger;
-            x: root.horizontal-padding; width: parent.width - root.horizontal-padding * 2 - 18px; height: parent.height;
-            text: root.text; color: root.enabled ? #24272d : #8e9298;
-            font-size: 11px; overflow: elide; horizontal-alignment: center; vertical-alignment: center;
+            x: root.horizontal-padding;
+            width: parent.width - root.horizontal-padding * 2 - 18px;
+            height: parent.height;
+            text: root.text;
+            color: !root.enabled ? Theme.ink-subtle : Theme.ink;
+            font-family: Theme.font;
+            font-size: Theme.text-label; font-weight: Theme.text-label-weight;
+            overflow: elide; horizontal-alignment: left; vertical-alignment: center;
+            accessible-role: none;
         }
         Text {
             visible: !root.compact-trigger;
-            x: parent.width - root.horizontal-padding - 12px; width: 12px; height: parent.height;
-            text: root.opens-up ? FontAwesomeIcons.angle-up : FontAwesomeIcons.angle-down;
+            x: parent.width - root.horizontal-padding - 12px;
+            width: 12px; height: parent.height;
+            text: popup.is-open == root.opens-up ? "\u{f106}" : "\u{f107}";
             font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 9px;
-            color: root.enabled ? #62666d : #8e9298;
+            color: !root.enabled ? Theme.ink-subtle : Theme.ink-muted;
             horizontal-alignment: center; vertical-alignment: center;
+            accessible-role: none;
         }
-        if root.compact-trigger: FlatSurface {
-            background: more-touch.pressed || popup.is-open ? ControlStyle.selected : more-touch.has-hover ? ControlStyle.hover : white;
-            border-radius: UiRadius.menu;
-            outline-color: trigger-focus.has-focus ? UiSurface.focus : UiSurface.edge;
-            animate background, outline-color { duration: 120ms; }
-            for dot in 3: Rectangle {
-                x: parent.width / 2 - 6px + dot * 5px;
-                y: (parent.height - self.height) / 2;
-                width: 2px; height: 2px; border-radius: 1px;
-                background: #35445e;
-            }
-            more-touch := TouchArea {
-                enabled: root.enabled;
-                mouse-cursor: pointer;
-                clicked => { trigger-focus.focus(); root.open-menu(); }
-            }
+        // Focus ring: 2px, snaps on, never animated.
+        Rectangle {
+            visible: trigger-focus.has-focus;
+            border-width: 2px;
+            border-color: Theme.focus-ring;
+            border-radius: Theme.radius-sm;
         }
     }
     popup := PopupWindow {
         x: root.width - self.width;
         y: root.opens-up ? -self.height - 4px : root.height + 4px;
         width: root.menu-width;
-        height: root.items.length * root.row-height + root.menu-padding * 2
-            + (root.destructive-index > 0 ? root.divider-spacing : 0px);
+        height: root.menu-height;
         close-policy: close-on-click-outside;
         forward-focus: popup-focus;
         popup-focus := FocusScope {
             key-pressed(event) => { return root.handle-key(event); }
-            FlatSurface {
-                background: white; outline-color: UiSurface.edge; border-radius: UiRadius.menu;
+            Floating {
+                level: 2;
+                width: parent.width; height: parent.height;
+                border-radius: Theme.radius-md;
                 clip: true;
-                if root.destructive-index > 0: SurfaceSeparator {
-                    x: 10px; y: root.menu-padding + root.destructive-index * root.row-height + (root.divider-spacing - 1px) / 2;
-                    width: parent.width - 20px; height: 1px; outline-color: UiSurface.separator;
-                }
                 for item[index] in root.items: Rectangle {
-                    private property <bool> destructive: index == root.destructive-index;
-                    private property <bool> has-icon: index < root.item-icons.length && root.item-icons[index] != "";
-                    private property <color> foreground: !item.enabled ? #92979f : self.destructive ? #c43c43 : #30343b;
                     x: root.menu-padding;
-                    y: root.menu-padding + index * root.row-height
-                        + (root.destructive-index > 0 && index >= root.destructive-index ? root.divider-spacing : 0px);
-                    width: parent.width - root.menu-padding * 2; height: root.row-height;
-                    border-radius: UiRadius.control;
-                    background: item.enabled && index == root.current-index
-                        ? (self.destructive ? (item-touch.pressed ? #f6babb : #fbe0e0)
-                            : item-touch.pressed ? ControlStyle.pressed : ControlStyle.hover) : transparent;
-                    accessible-role: button; accessible-label: item.label; accessible-enabled: item.enabled;
-                    accessible-action-default => { root.choose(index); }
-                    if self.has-icon: Text {
-                        x: root.compact-menu ? 8px : 10px;
-                        width: root.compact-menu ? 12px : 14px; height: parent.height;
-                        text: root.item-icons[index]; color: parent.foreground;
-                        font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: root.compact-menu ? 10px : 11px;
-                        horizontal-alignment: center; vertical-alignment: center;
-                    }
-                    Text {
-                        x: parent.has-icon ? (root.compact-menu ? 28px : 34px) : 10px;
-                        width: parent.width - self.x - 10px; height: parent.height;
-                        text: item.label; color: parent.foreground;
-                        font-size: root.compact-menu ? 11px : 12px; vertical-alignment: center;
-                    }
-                    item-touch := TouchArea {
+                    y: root.menu-padding + index * root.row-height;
+                    width: parent.width - root.menu-padding * 2;
+                    height: root.row-height;
+                    MenuEntry {
+                        width: parent.width; height: parent.height;
+                        row-height: root.row-height;
+                        compact: root.compact-menu;
+                        label: item.label;
+                        glyph: index < root.item-icons.length ? root.item-icons[index] : "";
                         enabled: item.enabled;
-                        mouse-cursor: pointer;
-                        changed has-hover => { if self.has-hover { root.current-index = index; } }
+                        danger: index == root.destructive-index;
+                        current: index == root.current-index;
                         clicked => { root.choose(index); }
+                    }
+                    if index + 1 < root.items.length: Divider {
+                        y: parent.height - 1px;
+                        width: parent.width;
                     }
                 }
             }

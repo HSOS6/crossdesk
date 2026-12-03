@@ -1,4 +1,7 @@
 #include "runtime/gui_runtime.h"
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+#include "runtime/network_recovery_policy.h"
+#endif
 
 #include <SDL3/SDL_timer.h>
 
@@ -65,14 +68,38 @@ GuiRuntime::GuiRuntime()
 #endif
             return devices_.ReleaseRemoteMouseButtons(id, mask)
                        ? InputOutcome::applied : InputOutcome::failed;
-          }) {}
+          }) {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+  const auto pending = network_change_pending_;
+  const auto changed_at = network_change_at_ms_;
+  network_monitor_ = std::make_unique<NetworkMonitor>(
+      CreatePlatformNetworkChangeSource(), [pending, changed_at] {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        changed_at->store(timestamp, std::memory_order_relaxed);
+        pending->store(true, std::memory_order_release);
+      });
+  if (!network_monitor_->Start()) {
+    LOG_WARN("Windows network change monitor could not start");
+    network_monitor_.reset();
+  }
+#endif
+}
 
 GuiRuntime::~GuiRuntime() {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+  // Stop unregisters OS notifications and joins the debounce worker. The
+  // worker callback only owns shared latches, never this runtime or a peer.
+  if (network_monitor_) network_monitor_->Stop();
+  network_change_pending_->store(false, std::memory_order_release);
+#endif
   {
     std::lock_guard lock(automation_mutex_);
     automation_closing_ = true;
     automation_tasks_.clear();
   }
+  // Join before any provider dependencies or transport state are destroyed.
+  quick_apps_worker_.Stop();
   remote_input_.Stop();
 #if _WIN32
   windows_rdp_handoff_allowed_->store(false, std::memory_order_relaxed);
@@ -256,6 +283,8 @@ bool GuiRuntime::PublishSharedIdentity(bool include_config) {
 }
 
 int GuiRuntime::CreateConnectionPeer() {
+  // Never turn a damaged/conflicting user-local identity into a fresh registration.
+  if (!settings_.PrepareIdentityForConnection()) return -1;
   // The managed frontend peer is a local IPC proxy and never calls MiniRtcInit.
   if (!managed_host_frontend_ && !IdConnectionsAllowed()) return 0;
   // Tick retries after the old peer's leave notification and socket shutdown.
@@ -403,6 +432,10 @@ int GuiRuntime::CreateConnectionPeer() {
   // The previous peer may have left a terminal status behind. Reset it before
   // Init() starts emitting callbacks for the newly selected server.
   signal_connected_ = false;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+  signal_was_connected_.store(false, std::memory_order_release);
+  network_recovery_attempted_.store(false, std::memory_order_release);
+#endif
   device_presence_cache_.SetSignalConnected(false);
   need_to_send_recent_connections_ = true;
   signal_status_ = MiniRtcSignalStatus::MiniRtcSignalConnecting;

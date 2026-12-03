@@ -11,6 +11,7 @@
 #include "rd_log.h"
 #include "windows_input_injector.h"
 #include "windows_input_marker.h"
+#include "relative_mouse_input.h"
 #include "windows_thread_dpi.h"
 
 namespace crossdesk {
@@ -119,6 +120,19 @@ unsigned PlatformMouseController::ReleasePressedButtons(unsigned mask) {
 
 int PlatformMouseController::SendMouseCommand(RemoteAction remote_action,
                                               int display_index) {
+  if (remote_action.type == ControlType::relative_mouse) {
+    INPUT input{};
+    if (!BuildRelativeMouseInput(remote_action.rm, input)) return -1;
+    // No absolute conversion, display geometry or service fallback for v1.
+    if (SendInputOnUserDesktop(input) != 1) return -1;
+    if (input.mi.dwFlags & MOUSEEVENTF_LEFTDOWN) pressed_buttons_.fetch_or(1);
+    if (input.mi.dwFlags & MOUSEEVENTF_RIGHTDOWN) pressed_buttons_.fetch_or(2);
+    if (input.mi.dwFlags & MOUSEEVENTF_MIDDLEDOWN) pressed_buttons_.fetch_or(4);
+    if (input.mi.dwFlags & MOUSEEVENTF_LEFTUP) pressed_buttons_.fetch_and(~1u);
+    if (input.mi.dwFlags & MOUSEEVENTF_RIGHTUP) pressed_buttons_.fetch_and(~2u);
+    if (input.mi.dwFlags & MOUSEEVENTF_MIDDLEUP) pressed_buttons_.fetch_and(~4u);
+    return 0;
+  }
   std::unique_lock<std::mutex> geometry_lock(display_info_mutex_);
   if (display_index < 0 ||
       display_index >= static_cast<int>(display_info_list_.size()) ||

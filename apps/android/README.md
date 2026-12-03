@@ -6,7 +6,7 @@
 
 ## 安装与连接
 
-从 [官网](https://www.crossdesk.cn/) 或 [GitHub Releases](https://github.com/kunkundi/crossdesk/releases) 下载已签名 APK。打开应用并完成联网授权后，输入电脑端的 9 位 ID 和密码。构建自己的安装包时，按下方的工具链、构建和签名步骤操作。
+从 [官网](https://github.com/HSOS6/crossdesk/releases) 或 [GitHub Releases](https://github.com/HSOS6/crossdesk/releases) 下载已签名 APK。打开应用并完成联网授权后，输入电脑端的 9 位 ID 和密码。构建自己的安装包时，按下方的工具链、构建和签名步骤操作。
 
 手机与电脑的网络互通时，也可在首页粘贴电脑显示的 `IP:端口`，输入电脑的 **IP 直连密码**。进入会话后，悬浮菜单中的 **原生触控** 可将多指手势交给支持触摸输入的电脑。见 [IP 直连](../../docs/USER_GUIDE.md#lan-direct) 和 [触控方式](../../docs/USER_GUIDE.md#mobile-input)。
 
@@ -127,7 +127,7 @@ git push origin android-v1.7.6-20261112
 
 该标签只触发安卓构建，使用固定发布密钥签名并验证 Release APK 后，再发布到独立的 GitHub Release 和现有下载服务器。签名失败或缺少签名 Secrets 时停止发布，不回退到未签名 APK。标签版本必须与应用版本一致，日期必须有效。重试发布时，在 Actions 页面手动运行 `Release Mobile`，将已有标签填入 `source_tag`；即使从其他分支触发，也会检出该标签的源码。APK 的源码资料记录安卓标签及准确的应用、MiniRTC 提交。
 
-移动端独立发布保留桌面 `latest` 标签和 GitHub 的最新 Release 选择。APK 上传完成后，将服务器下载地址合并到共享 `https://version.crossdesk.cn/version.json` 的 `downloads.android-arm64`，并在该下载项中记录安卓版本和发布日期；保留顶层桌面版本信息和其他平台的下载项。下载服务器上传保留其他平台文件，复用仓库已有的 `SERVER_HOST`、`SERVER_USER`、`SERVER_KEY` Secrets。普通桌面版本标签仍通过 `Build and Release` 发布全部平台并更新各平台下载项；所有发布任务更新版本文件时使用同一队列。单独运行 `Build Android` 仍只上传 Actions 构建产物。
+移动端独立发布保留桌面 `latest` 标签和 GitHub 的最新 Release 选择。APK 上传完成后，将服务器下载地址合并到共享 `https://raw.githubusercontent.com/HSOS6/crossdesk/main/version.json` 的 `downloads.android-arm64`，并在该下载项中记录安卓版本和发布日期；保留顶层桌面版本信息和其他平台的下载项。下载服务器上传保留其他平台文件，复用仓库已有的 `SERVER_HOST`、`SERVER_USER`、`SERVER_KEY` Secrets。普通桌面版本标签仍通过 `Build and Release` 发布全部平台并更新各平台下载项；所有发布任务更新版本文件时使用同一队列。单独运行 `Build Android` 仍只上传 Actions 构建产物。
 
 已有 Release 需要补传服务器或刷新下载信息时，可手动运行 `Update version.json from Release` 并填写已有 `source_tag`，无需重新构建。
 

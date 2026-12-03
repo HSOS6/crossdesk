@@ -15,7 +15,11 @@
 #include "rendering/video_frame_diagnostics.h"
 #include "screen_lock.h"
 #include "runtime/device_presence_request.h"
+#include "runtime/connection_rejoin_policy.h"
 #include "runtime/gui_runtime.h"
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+#include "runtime/network_recovery_policy.h"
+#endif
 #ifdef _WIN32
 #include "service_host.h"
 #endif
@@ -124,6 +128,52 @@ void GuiRuntime::UnmuteRemoteAudio(const std::shared_ptr<RemoteSession>& props) 
                         props->control_data_label_.c_str());
 }
 
+#if defined(_WIN32) || (defined(__linux__) && !defined(__OHOS__) && !defined(__ANDROID__))
+void GuiRuntime::HandleNetworkChange() {
+  if (!network_change_pending_->load(std::memory_order_acquire)) return;
+  const auto now = std::chrono::steady_clock::now().time_since_epoch();
+  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+  const auto changed_at_ms = network_change_at_ms_->load(std::memory_order_relaxed);
+  // Ignore network events which are already stale; never make an unrelated
+  // later reconnection look like an automatic network recovery.
+  if (!gui_detail::IsNetworkRecoveryEventFresh(now_ms, changed_at_ms)) {
+    network_change_pending_->store(false, std::memory_order_release);
+    return;
+  }
+
+  // Do not let a coarse adapter notification force a healthy signal. Retain
+  // the debounced event briefly until MiniRTC's own retry state appears; a
+  // successful login clears it in OnSignalStatus.
+  if (stopping_ || !peer_) return;
+  const auto status = signal_status_.load(std::memory_order_acquire);
+  if (status == MiniRtcSignalStatus::MiniRtcSignalConnected) return;
+  if (status == MiniRtcSignalStatus::MiniRtcSignalFailed) return;
+  if (status == MiniRtcSignalStatus::MiniRtcSignalServerClosed ||
+      status == MiniRtcSignalStatus::MiniRtcSignalTlsCertError ||
+      status == MiniRtcSignalStatus::MiniRtcSignalClosed) {
+    network_change_pending_->store(false, std::memory_order_release);
+    return;
+  }
+  if (status != MiniRtcSignalStatus::MiniRtcSignalReconnecting) return;
+  if (!network_change_pending_->exchange(false, std::memory_order_acq_rel)) return;
+
+  // MiniRTC must already be retrying, and a recovery is attempted only once
+  // per successful authenticated signaling cycle.
+  if (!gui_detail::ShouldReconnectSignalAfterNetworkChange(
+          signal_was_connected_.load(std::memory_order_acquire),
+          gui_detail::NetworkRecoverySignalState::reconnecting, true, stopping_) ||
+      network_recovery_attempted_.exchange(true, std::memory_order_acq_rel))
+    return;
+
+  LOG_INFO("Network change observed while signaling is reconnecting; requesting one retry");
+  if (PeerReconnectSignal(peer_) != 0) {
+    // Keep this bounded to one call per status transition. The normal MiniRTC
+    // reconnect policy remains authoritative for continued backoff/retry.
+    LOG_WARN("Network change-triggered signal reconnect could not be scheduled");
+  }
+}
+#endif
+
 void GuiRuntime::HandleConnectionStatusChange() {
   if (!IdConnectionsAllowed() || !signal_connected_ || !peer_) {
     return;
@@ -150,28 +200,70 @@ void GuiRuntime::HandleConnectionStatusChange() {
 }
 
 void GuiRuntime::HandlePendingRejoins() {
-  need_to_rejoin_ = false;
+  const auto now = std::chrono::steady_clock::now();
   std::vector<std::shared_ptr<RemoteSession>> pending;
   {
     std::shared_lock lock(remote_sessions_mutex_);
     for (const auto& [_, props] : remote_sessions_) {
-      if (props && props->rejoin_ && !props->closing_)
+      if (props && !props->closing_ &&
+          gui_detail::SelectPendingConnectionWork(props->rejoin_, props->reconnect_pending_) !=
+              gui_detail::PendingConnectionWork::None)
         pending.push_back(props);
     }
   }
   for (const auto& props : pending) {
-    // Password submission already entered the validating state. Let Join
-    // report its result even when this device is absent from the presence
-    // cache (for example, a newly added DeskHub device). A failed presence
-    // probe has no auth callback and would leave the prompt validating forever.
-    ConnectTo(props->remote_id_, props->remote_password_,
-              props->remember_password_, true, props->wall_managed_.load());
+    // Password submission uses rejoin_ to retry the initial Join after local
+    // validation. This is not an established-session disconnect; keep it
+    // separate from the bounded A3 reconnect policy below.
+    const auto work = gui_detail::SelectPendingConnectionWork(
+        props->rejoin_, props->reconnect_pending_);
+    if (work == gui_detail::PendingConnectionWork::InitialJoin) {
+      if (props->connection_status_ == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
+        props->rejoin_ = false;
+        continue;
+      }
+      ConnectTo(props->remote_id_, props->remote_password_, props->remember_password_,
+                true, false, props->connection_intent_.load());
+      continue;
+    }
+    if (props->connection_status_ == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
+      props->reconnect_pending_ = false;
+      props->reconnect_policy_.Stop();
+      continue;
+    }
+    const auto result = props->reconnect_policy_.Poll(now, [] { return 0; });
+    if (result == gui_detail::ReconnectPolicy::Result::Expired) {
+      props->reconnect_pending_ = false;
+      props->reconnect_exhausted_ = true;
+      // Keep the session/window available for explicit retry or close. The
+      // peer is already disconnected; destructive cleanup would mark the
+      // session closing and make the retained retry UI disappear.
+      continue;
+    } else if (result == gui_detail::ReconnectPolicy::Result::Retry ||
+               result == gui_detail::ReconnectPolicy::Result::SlowRetry) {
+      ConnectTo(props->remote_id_, props->remote_password_, props->remember_password_,
+                true, false, props->connection_intent_.load());
+    }
   }
+  bool still_pending = false;
+  {
+    std::shared_lock lock(remote_sessions_mutex_);
+    for (const auto& [_, props] : remote_sessions_)
+      if (props && props->reconnect_pending_ && !props->closing_) {
+        still_pending = true;
+        break;
+      }
+  }
+  need_to_rejoin_.store(still_pending, std::memory_order_release);
 }
 
 void GuiRuntime::CancelPendingConnection(const std::string& remote_id) {
   pending_reconnects_.erase(remote_id);
-  if (auto props = FindRemoteSession(remote_id)) props->rejoin_ = false;
+  if (auto props = FindRemoteSession(remote_id)) {
+    props->rejoin_ = false;
+    props->reconnect_pending_ = false;
+    props->reconnect_policy_.Stop();
+  }
   std::lock_guard lock(pending_presence_probe_mutex_);
   if (pending_presence_remote_id_ != remote_id) return;
   pending_presence_probe_ = false;
@@ -186,6 +278,7 @@ void GuiRuntime::HandlePendingPresenceProbe() {
   bool has_action = false;
   bool should_connect = false;
   bool remember_password = false;
+  ConnectionIntent intent = ConnectionIntent::Desktop;
   std::string remote_id;
   std::string password;
 
@@ -201,6 +294,7 @@ void GuiRuntime::HandlePendingPresenceProbe() {
     remote_id = pending_presence_remote_id_;
     password = pending_presence_password_;
     remember_password = pending_presence_remember_password_;
+    intent = pending_presence_intent_;
 
     pending_presence_probe_ = false;
     pending_presence_result_ready_ = false;
@@ -215,7 +309,7 @@ void GuiRuntime::HandlePendingPresenceProbe() {
   }
 
   if (should_connect) {
-    ConnectTo(remote_id, password.c_str(), remember_password, true);
+    ConnectTo(remote_id, password.c_str(), remember_password, true, false, intent);
     return;
   }
 
@@ -260,6 +354,14 @@ void GuiRuntime::HandleServerControllerDisconnected(
     std::lock_guard lock(display_resolution_commands_mutex_);
     initial_display_resolutions_.erase(remote_id);
   }
+  // Lock order is automation -> connection. Admission uses the same order;
+  // invalidate before restoring leases and keep it locked until connection
+  // removal commits, so commands cannot create a replacement epoch in the gap.
+  std::unique_lock automation(automation_mutex_);
+  controller_transport_epochs_.Disconnected(remote_id);
+#ifdef _WIN32
+  remote_speaker_mute_.Disconnect(remote_id);
+#endif
 
   bool has_connected_controller = false;
   std::string remaining_controller_id;
@@ -297,6 +399,7 @@ void GuiRuntime::HandleServerControllerDisconnected(
       if (managed_host_frontend_) privacy_.CaptureChanged(false);
     }
   }
+  automation.unlock();
   clipboard_.ForgetWeb(remote_id);
   ReleaseIncomingMicrophone(remote_id);
   if (has_connected_controller) {
@@ -329,7 +432,7 @@ void GuiRuntime::HandleScreenLock() {
 
 int GuiRuntime::RequestSingleDevicePresence(const std::string& remote_id,
                                             const char* password,
-                                            bool remember_password) {
+                                            bool remember_password, ConnectionIntent intent) {
   if (!IdConnectionsAllowed() || !signal_connected_ || !peer_) {
     return -1;
   }
@@ -343,6 +446,7 @@ int GuiRuntime::RequestSingleDevicePresence(const std::string& remote_id,
     pending_presence_remote_id_ = remote_id;
     pending_presence_password_ = password ? password : "";
     pending_presence_remember_password_ = remember_password;
+    pending_presence_intent_ = intent;
   }
 
   const auto s = BuildDevicePresenceRequest(
@@ -421,6 +525,9 @@ void GuiRuntime::CloseRemoteSession(std::shared_ptr<RemoteSession> props) {
     return;
   }
   if (props->closing_.exchange(true)) return;
+  props->reconnect_pending_ = false;
+  props->reconnect_policy_.Stop();
+  props->remote_close_pending_ = false;
   MuteRemoteAudio(props);
   if (props->peer_events_) {
     props->peer_events_->StopAccepting();
@@ -633,7 +740,7 @@ void GuiRuntime::HandleSessionCleanup() {
   }
   for (const auto& [id, request] : reconnects) {
     ConnectTo(id, request.password.c_str(), request.remember_password, false,
-              request.background);
+              false, request.intent);
   }
 }
 
@@ -718,28 +825,38 @@ std::shared_ptr<GuiRuntime::RemoteSession> GuiRuntime::FindRemoteSession(
 
 int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
                           bool remember_password, bool bypass_presence_check,
-                          bool background) {
-  if (!IdConnectionsAllowed()) return -1;
+                          bool background, ConnectionIntent intent) {
+  if (background) intent = ConnectionIntent::Wall; // legacy wall caller compatibility
+  const bool wall = IsWallConnection(intent);
+  const bool interactive = NeedsInteractiveAuthorization(intent);
+  if (interactive && !IdConnectionsAllowed()) return -1;
   // Do not recreate a failed peer or send another probe during a server cooldown.
   if (const auto current = FindRemoteSession(remote_id);
       current && current->connection_auth_.Get().retry_after > 0) {
-    if (!background) connection_dialog_target_ = remote_id;
-    if (!background) show_connection_status_window_ = true;
+    if (current->reconnect_pending_) {
+      // Preserve attempt history but honor a fresh server cooldown.
+      current->reconnect_policy_.DeferUntil(std::chrono::steady_clock::now() +
+          std::chrono::seconds(current->connection_auth_.Get().retry_after));
+      return 0;
+    }
+    if (interactive) connection_dialog_target_ = remote_id;
+    if (interactive) show_connection_status_window_ = true;
     current->rejoin_ = false;
     return 0;
   }
   if (session_cleanup_tasks_.count(remote_id)) {
     pending_reconnects_[remote_id] = {password ? password : "",
-                                      remember_password, background};
+                                      remember_password, intent};
     LOG_INFO("Reconnect queued until previous peer is destroyed");
     return 0;
   }
   // Wall requests, including deferred reconnects, must not replace the single
   // interactive presence probe. Join reports availability for each session.
-  if (!background && !bypass_presence_check && !DetachedHostFrontend() && (!password || !*password) &&
+  if (interactive && !background && !bypass_presence_check &&
+      !DetachedHostFrontend() && (!password || !*password) &&
       !device_presence_cache_.IsOnline(remote_id)) {
     int ret = RequestSingleDevicePresence(remote_id, password,
-                                          remember_password);
+                                          remember_password, intent);
     if (ret != 0 && DetachedHostFrontend()) {
       return ConnectTo(remote_id, password, remember_password, true);
     }
@@ -759,7 +876,7 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
   if (!peer_) return -1;
   LOG_INFO("Connecting to remote device");
   LOG_DEBUG("Connect to [{}]", remote_id);
-  if (!background) connection_dialog_target_ = remote_id;
+  if (interactive) connection_dialog_target_ = remote_id;
 
   auto stale = FindRemoteSession(remote_id);
   bool exists = stale != nullptr;
@@ -779,16 +896,17 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
     if (exists && !stale->closing_.load() &&
         !stale->connection_established_) {
       const auto status = stale->connection_status_.load();
-      if (status == MiniRtcConnectionStatus::MiniRtcConnectionDisconnected ||
-          status == MiniRtcConnectionStatus::MiniRtcConnectionFailed ||
-          status == MiniRtcConnectionStatus::MiniRtcConnectionClosed) {
+      if ((status == MiniRtcConnectionStatus::MiniRtcConnectionDisconnected ||
+           status == MiniRtcConnectionStatus::MiniRtcConnectionFailed ||
+           status == MiniRtcConnectionStatus::MiniRtcConnectionClosed) &&
+          !stale->reconnect_pending_) {
         // The recreated session starts with an empty password; callers that
         // pass none expect the one stored by the previous attempt to be reused.
         const bool keep_stored_password = !password || !*password;
         pending_reconnects_[remote_id] = {
             keep_stored_password ? std::string(stale->remote_password_)
                                  : std::string(password),
-            remember_password, background};
+            remember_password, intent};
         CloseRemoteSession(stale);
         LOG_INFO("Reconnecting after terminal peer status {}",
                  static_cast<int>(status));
@@ -815,11 +933,13 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
             remote_id}).dump();
         props->clipboard_sync_enabled_ =
             config_center_->IsDeviceClipboardSyncEnabled(props->device_preference_key_);
-        props->wall_managed_ = background;
-        props->stream_window_open_ = !background;
-        props->control_mouse_ = !background;
-        props->enable_mouse_control_ = !background;
-        props->audio_capture_button_pressed_ = !background;
+        props->connection_intent_ = intent;
+        props->wall_managed_ = wall;
+        props->stream_window_open_ = OpensDesktop(intent) && !background;
+        props->control_mouse_ = AllowsControl(intent) && !background;
+        props->enable_mouse_control_ = AllowsControl(intent) && !background;
+        props->audio_capture_button_pressed_ = WantsSessionAudio(intent) && !background;
+        props->audio_allowed_ = WantsSessionAudio(intent);
         memcpy(&props->params_, &params_, sizeof(MiniRtcParams));
         props->params_.user_id = props->local_id_.c_str();
         props->params_.on_receive_video_frame = PeerEventHandler::OnReceiveVideoBuffer;
@@ -829,7 +949,7 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
             &props->params_, dll_log_path_.c_str(), preferred_video_codec_);
 
         props->connection_status_.store(MiniRtcConnectionStatus::MiniRtcConnectionConnecting);
-        if (!background) show_connection_status_window_ = true;
+        if (interactive) show_connection_status_window_ = true;
 
         if (!props->peer_) {
           LOG_INFO("Create peer instance failed");
@@ -865,15 +985,27 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
   int ret = -1;
   auto props = FindRemoteSession(remote_id);
   if (!props || props->closing_) return -1;
-  if (background) {
-    // This also covers reusing a foreground connection that is awaiting auth.
+  if (intent == ConnectionIntent::Desktop) {
+    const bool promote_tool = props->connection_intent_ == ConnectionIntent::Tool;
+    props->connection_intent_ = ConnectionIntent::Desktop;
+    props->stream_window_open_ = true;
+    if (promote_tool) UnmuteRemoteAudio(props);
+  } else if (intent == ConnectionIntent::Tool) {
+    // Reusing an already visible desktop must not hide it. A wall-only session
+    // is promoted out of wall ownership so wall teardown cannot kill a tool.
+    if (!props->stream_window_open_) {
+      props->connection_intent_ = ConnectionIntent::Tool;
+      props->wall_managed_ = false;
+      props->control_mouse_ = true;
+      props->enable_mouse_control_ = true;
+      MuteRemoteAudio(props);
+    }
+  } else {
     props->wall_managed_ = true;
     MuteRemoteAudio(props);
-  } else {
-    props->stream_window_open_ = true;
   }
   if (!props->connection_established_) {
-    if (!background) show_connection_status_window_ = true;
+    if (interactive) show_connection_status_window_ = true;
 
     props->remember_password_ = remember_password;
     if (password && *password &&

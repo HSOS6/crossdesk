@@ -1,26 +1,31 @@
-import { SurfaceSeparator, FlatSurface, UiSurface } from "ui_surface.slint";
-import { UiRadius } from "ui_radius.slint";
+// DeskHub device wall — rebuilt on the new design system.
+//
+// One 44px toolbar over a hairline, a grid of 12px-padded cards on a 16px
+// gutter, a focused-device view with a thumbnail rail, and a bottom status bar.
+// Everything visual comes from ui_theme.slint / primitives.slint; the data
+// contract (properties, callbacks, structs, timers) is unchanged.
+import {
+    Card, Divider, Floating, Scrim, Heading, Body, Muted, Label, StatusChip,
+    Btn, BtnOutline, Link, IconBtn, Field, Check,
+} from "primitives.slint";
+import { Theme } from "ui_theme.slint";
 import { GalleryStrings } from "device_strings.slint";
 import { RemoteCursor, AdjustedPointer } from "remote_cursor.slint";
-import { DeviceCardActions, DeviceCardStyle } from "device_card_actions.slint";
+import { DeviceCardActions } from "device_card_actions.slint";
 import { GalleryMenuButton } from "gallery_menu_button.slint";
 import { GroupFilter } from "group_filter.slint";
 import { ScrollView } from "std-widgets.slint";
-import { RoundedLineEdit } from "rounded_line_edit.slint";
-import { CompactButton, SecondaryButton, IconButton, FontAwesomeIcons, ImGuiCheckBox, ControlStyle } from "common.slint";
 
-component GalleryButton inherits CompactButton {
-    border-radius: UiRadius.control;
-}
-
-component GalleryToolbarButton inherits GalleryButton {
-    in property <string> alternate-text;
-    in property <length> horizontal-padding: 12px;
-    // Reserve both labels so toggling a mode never shifts adjacent controls.
-    width: max(48px, ceil(max(label-width-probe.preferred-width,
-        alternate-width-probe.preferred-width) / 1px) * 1px + root.horizontal-padding * 2);
-    label-width-probe := Text { visible: false; text: root.text; font-size: root.text-size; }
-    alternate-width-probe := Text { visible: false; text: root.alternate-text; font-size: root.text-size; }
+// Local glyph table (Font Awesome 6 Free solid), used through IconBtn.
+global WallGlyph {
+    out property <string> angle-left: "\u{f104}";
+    out property <string> angle-right: "\u{f105}";
+    out property <string> plus: "\u{f067}";
+    out property <string> ellipsis: "\u{f141}";
+    out property <string> check-square: "\u{f14a}";
+    out property <string> expand: "\u{f065}";
+    out property <string> compress: "\u{f066}";
+    out property <string> layer-group: "\u{f5fd}";
 }
 
 export struct GalleryTile {
@@ -63,22 +68,29 @@ export component GalleryView inherits Rectangle {
     callback toggle-simplified;
     callback toggle-fullscreen;
     // Keep long localized actions and the selection summary visible at 640px.
-    private property <length> toolbar-button-padding: root.width < 720px ? 8px : 12px;
-    private property <length> view-controls-width: compact-toggle.width + 30px;
-    private property <length> view-controls-space: root.view-controls-width + 6px;
+    private property <length> toolbar-button-padding: root.width < 720px ? Theme.space-2 : Theme.space-3;
+    private property <length> view-controls-width: compact-toggle.width * 2 + Theme.space-2;
+    private property <length> view-controls-space: root.view-controls-width + Theme.space-2;
     in property <bool> window-active: true;
     in-out property <float> tile-width: 216;
     out property <bool> resizing: false;
     in-out property <float> focus-rail-height: 70.875;
     out property <bool> focus-resizing: false;
-    private property <float> preview-aspect-ratio: 16 / 9;
-    private property <length> card-inset: 6px;
-    private property <length> card-chrome-height: root.simplified ? root.card-inset * 2 : 36px;
+    private property <float> preview-aspect-ratio: 16 / 10;
+    // Half of the 16px gap between two tiles (Theme.space-4).
+    private property <length> cell-gutter: Theme.space-2;
+    // Card padding: the preview and the text block sit this far inside the card.
+    private property <length> card-inset: 12px;
+    private property <length> card-text-block: Theme.space-2 + 20px + 18px;
+    private property <length> card-content-width: root.card-width - (root.cell-gutter + root.card-inset) * 2;
+    private property <length> card-chrome-height: (root.cell-gutter + root.card-inset) * 2
+        + (root.simplified ? 0px : root.card-text-block);
     // Keep the complete cell inside the current grid in both dimensions.
     private property <length> max-card-width: max(184px, min(grid.width,
-        (grid.height - root.card-chrome-height) * root.preview-aspect-ratio + root.card-inset * 2));
+        (grid.height - root.card-chrome-height) * root.preview-aspect-ratio
+            + (root.cell-gutter + root.card-inset) * 2));
     private property <length> card-width: clamp(root.tile-width * 1px, 184px, root.max-card-width);
-    private property <length> card-preview-height: (root.card-width - root.card-inset * 2) / root.preview-aspect-ratio;
+    private property <length> card-preview-height: root.card-content-width / root.preview-aspect-ratio;
     private property <length> card-height: root.card-preview-height + root.card-chrome-height;
     private property <bool> focus-rail-visible: root.focused.id != "" && root.tiles.length > 1;
     private property <length> rail-chrome-height: root.simplified ? 10px : 24px;
@@ -87,7 +99,7 @@ export component GalleryView inherits Rectangle {
     // the window. Clamp the rendered size without losing the saved preference.
     private property <length> max-rail-preview-height: max(root.min-rail-preview-height,
         min((focus-view.width - 10px) / root.preview-aspect-ratio,
-            focus-view.height - 36px - root.rail-chrome-height - 14px - 12px - 160px));
+            focus-view.height - 48px - root.rail-chrome-height - 14px - 12px - 160px));
     private property <length> rail-preview-height: clamp(root.focus-rail-height * 1px,
         root.min-rail-preview-height, root.max-rail-preview-height);
     private property <length> rail-preview-width: root.rail-preview-height * root.preview-aspect-ratio;
@@ -142,7 +154,7 @@ export component GalleryView inherits Rectangle {
     out property <float> video-height: video.height / 1px;
     // Non-focused previews use the grid cell or the focused view's rail.
     out property <float> preview-width: (root.focused.id == ""
-        ? root.card-width - root.card-inset * 2 : root.rail-preview-width) / 1px;
+        ? root.card-content-width : root.rail-preview-width) / 1px;
     out property <float> preview-height: (root.focused.id == ""
         ? root.card-preview-height : root.rail-preview-height) / 1px;
     out property <bool> pointer-shift;
@@ -190,7 +202,7 @@ export component GalleryView inherits Rectangle {
     callback edit-alias(string, string);
     callback edit-groups(string, string, string);
     callback remove-device(string);
-    background: white;
+    background: Theme.canvas;
     changed adding => { if root.adding { root.action("release", ""); } }
     changed importing => { root.action(root.importing ? "release" : "recent-close", ""); }
     function show-device-details(tile: GalleryTile, x: length, y: length) {
@@ -288,111 +300,94 @@ export component GalleryView inherits Rectangle {
     function confirm-action(code: string, name: string) {
         root.action-code = code; root.action-name = name; root.confirming = true;
     }
-    // Swap toolbar contents in place so selection never moves the grid or pager.
+
+    // ---- toolbar: title, count, group filter, icon actions -----------------
+    // Positioned explicitly, not by a layout: a layout would centre the row and
+    // pull the title in from the left edge.
     toolbar := Rectangle {
-        x: 29px; y: 12px; width: parent.width - 58px - root.view-controls-space; height: 24px;
+        x: 0px; y: 0px;
+        width: parent.width;
+        height: Theme.head-height;
         visible: root.focused.id == "" && !root.simplified;
-        HorizontalLayout {
-            x: 0px; y: 0px; width: parent.width - selection-toggle.width - 6px; height: parent.height;
-            visible: !root.batch; spacing: 6px;
-            group-filter := GroupFilter { width: 155px; height: 24px; system-count: 1; model: root.groups; current-index <=> root.group-index;
-                rename-label: GalleryStrings.texts[220];
-                rename-requested(name) => { root.rename-group-requested(name); }
-                delete-label: GalleryStrings.texts[217];
-                delete-requested(name) => { root.delete-group-requested(name); }
-                selected(index) => { root.action("group", index); }
-            }
-            Text {
-                text: GalleryStrings.device-count(root.count);
-                min-width: 0px; overflow: elide; font-size: 11px; color: #858c96; vertical-alignment: center;
-            }
-            Rectangle { horizontal-stretch: 1; min-width: 0px; }
-            add-menu := GalleryMenuButton {
-                horizontal-padding: root.toolbar-button-padding;
-                width: self.preferred-button-width;
-                text: GalleryStrings.texts[153]; menu-width: 232px;
-                items: [
-                    {label: GalleryStrings.texts[154], enabled: true},
-                    {label: GalleryStrings.texts[238], enabled: root.ip-direct-enabled},
-                    {label: GalleryStrings.texts[155], enabled: true},
-                ];
-                opened => { root.device-tooltip-id = ""; root.action("release", ""); }
-                selected(index) => {
-                    if index < 2 {
-                        root.adding-ip = index == 1;
-                        root.action("add-open", ""); root.adding = true;
-                    }
-                    else { root.action("recent-open", ""); root.importing = true; }
-                }
-            }
+        title-text := Heading {
+            x: Theme.pane-padding; y: 0px;
+            width: min(self.preferred-width, parent.width * 0.35);
+            height: parent.height;
+            text: GalleryStrings.texts[54];
+            overflow: elide;
         }
-        selection-actions := HorizontalLayout {
-            x: 0px; y: 0px; height: parent.height;
-            visible: root.batch; width: parent.width - selection-toggle.width - 6px; spacing: 6px;
-            Rectangle {
-                horizontal-stretch: 1; min-width: 0px;
-                Text {
-                    x: 0px; y: 0px; width: parent.width; height: root.hidden-selected > 0 ? 13px : parent.height;
-                    text: GalleryStrings.texts[156] + root.selected-count + GalleryStrings.texts[52];
-                    color: #62666d; vertical-alignment: center; font-size: 11px; overflow: elide;
-                }
-                if root.hidden-selected > 0: Text {
-                    y: 14px; width: parent.width; height: 10px;
-                    text: GalleryStrings.texts[157] + root.hidden-selected;
-                    color: #80858d; font-size: 10px; overflow: elide;
-                }
-            }
-            GalleryToolbarButton {
-                horizontal-padding: root.toolbar-button-padding;
-                enabled: root.count > 0;
-                text: root.count > 0 && root.selected-count == root.count
-                    ? GalleryStrings.texts[158]
-                    : GalleryStrings.texts[159];
-                alternate-text: root.count > 0 && root.selected-count == root.count
-                    ? GalleryStrings.texts[159]
-                    : GalleryStrings.texts[158];
-                clicked => { root.action("all-select", ""); }
-            }
-            GalleryToolbarButton { horizontal-padding: root.toolbar-button-padding; primary: true; enabled: root.selected-count > 0; text: GalleryStrings.texts[37]; clicked => { root.action("connect", ""); } }
-            GalleryToolbarButton { horizontal-padding: root.toolbar-button-padding; enabled: root.selected-count > 0; text: GalleryStrings.texts[36]; clicked => { root.confirm-action("disconnect", self.text); } }
-            batch-menu := GalleryMenuButton {
-                horizontal-padding: root.toolbar-button-padding;
-                width: self.preferred-button-width; enabled: root.selected-count > 0;
-                text: GalleryStrings.texts[68];
-                items: [
-                    {label: root.selected-audio-muted ? GalleryStrings.texts[160] : GalleryStrings.texts[161], enabled: root.selected-audio-available},
-                    {label: GalleryStrings.texts[162], enabled: root.selected-count > 0},
-                ];
-                opened => { root.device-tooltip-id = ""; root.action("release", ""); }
-                selected(index) => {
-                    if index == 0 { root.action(root.selected-audio-muted ? "unmute" : "mute", ""); }
-                    else { root.confirm-action("file", GalleryStrings.texts[162]); }
-                }
-            }
+        count-text := Muted {
+            x: title-text.x + title-text.width + Theme.space-2;
+            y: 0px;
+            width: min(self.preferred-width, parent.width * 0.25);
+            height: parent.height;
+            text: GalleryStrings.device-count(root.count);
+            overflow: elide;
         }
-        selection-toggle := GalleryToolbarButton {
-            x: parent.width - self.width; y: 0px;
-            horizontal-padding: root.toolbar-button-padding;
-            primary: root.batch;
-            alternate-text: GalleryStrings.texts[163];
-            text: root.batch ? GalleryStrings.texts[164] : GalleryStrings.texts[163];
+        group-filter := GroupFilter {
+            x: count-text.x + count-text.width + Theme.space-2;
+            y: (parent.height - self.height) / 2;
+            width: max(96px, min(156px, selection-toggle.x - Theme.space-2 - self.x));
+            height: Theme.control-height;
+            system-count: 1;
+            model: root.groups;
+            current-index <=> root.group-index;
+            rename-label: GalleryStrings.texts[220];
+            rename-requested(name) => { root.rename-group-requested(name); }
+            delete-label: GalleryStrings.texts[217];
+            delete-requested(name) => { root.delete-group-requested(name); }
+            selected(index) => { root.action("group", index); }
+        }
+        // Right cluster ends 8px before the always-visible view controls.
+        selection-toggle := IconBtn {
+            x: add-menu.x - Theme.space-2 - self.width;
+            y: (parent.height - self.height) / 2;
+            glyph: WallGlyph.check-square;
+            active: root.batch;
+            enabled: root.count > 0;
+            tooltip: root.batch ? GalleryStrings.texts[164] : GalleryStrings.texts[163];
             clicked => { root.batch = !root.batch; root.action("selection", ""); }
         }
+        add-menu := GalleryMenuButton {
+            x: parent.width - Theme.pane-padding - root.view-controls-space - self.width;
+            y: (parent.height - self.height) / 2;
+            width: Theme.control-height;
+            height: Theme.control-height;
+            compact-trigger: true;
+            compact-menu: false;
+            trigger-glyph: WallGlyph.plus;
+            text: GalleryStrings.texts[153];
+            menu-width: 220px;
+            items: [
+                {label: GalleryStrings.texts[154], enabled: true},
+                {label: GalleryStrings.texts[238], enabled: root.ip-direct-enabled},
+                {label: GalleryStrings.texts[155], enabled: true},
+            ];
+            opened => { root.device-tooltip-id = ""; root.action("release", ""); }
+            selected(index) => {
+                if index < 2 {
+                    root.adding-ip = index == 1;
+                    root.action("add-open", ""); root.adding = true;
+                }
+                else { root.action("recent-open", ""); root.importing = true; }
+            }
+        }
     }
+    // One hairline under the toolbar, full width, only where the toolbar lives.
+    if root.focused.id == "" && !root.simplified: Divider {
+        x: 0px; y: Theme.head-height - 1px;
+        width: parent.width;
+    }
+
+    // ---- tile grid ---------------------------------------------------------
     grid := TouchArea {
-        x: root.simplified ? 12px : toolbar.x;
-        y: toolbar.y + toolbar.height + 12px;
+        x: Theme.pane-padding;
+        y: Theme.head-height + Theme.space-4;
         width: parent.width - self.x * 2;
-        height: footer.y - 12px - self.y;
+        height: footer.y - Theme.space-3 - self.y;
         visible: root.focused.id == "";
         private property <length> table-width: root.columns * root.card-width;
         private property <length> table-height: root.rows * root.card-height;
-        Rectangle {
-            visible: root.count > 0;
-            x: 0px; y: 0px;
-            width: grid.table-width; height: grid.table-height;
-            background: white;
-        }
         // One stable pointer owner survives page model replacements and cell resizing.
         private property <int> column-line: clamp(round(self.mouse-x / root.card-width), 0, root.columns);
         private property <int> row-line: clamp(round(self.mouse-y / root.card-height), 0, root.rows);
@@ -481,6 +476,7 @@ export component GalleryView inherits Rectangle {
             private property <string> presence: tile.online ? GalleryStrings.texts[166]
                 : tile.presence-known ? GalleryStrings.texts[167] : GalleryStrings.texts[100];
             private property <string> details: tile.name + "\n" + tile.host-name + "\n" + (tile.endpoint == "" ? "ID: " + tile.id : tile.endpoint) + "\n" + tile.group-names + "\n" + self.presence;
+            private property <string> meta: tile.host-name != "" ? tile.host-name : tile.group-names;
             accessible-role: button; accessible-label: self.details;
             accessible-action-default => { root.action(root.batch && !root.simplified ? "select" : "focus", tile.id); }
             changed details => { if tile-touch.has-hover { tile-touch.show-details(); } }
@@ -490,55 +486,122 @@ export component GalleryView inherits Rectangle {
             width: root.card-width;
             height: root.card-height;
             opacity: root.dragging && root.drag-source == tile.id ? 0.45 : 1;
-            background: !tile.online ? DeviceCardStyle.offline-background
-                : tile.selected ? ControlStyle.selected : root.batch && tile-touch.has-hover ? ControlStyle.hover : white;
-            Rectangle {
-                x: root.card-inset; y: self.x;
-                width: parent.width - self.x * 2;
-                height: root.card-preview-height;
-                background: tile.online ? #24272d : DeviceCardStyle.offline-preview;
-                if tile.has-frame && tile.online: Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: tile.frame; image-fit: contain; opacity: tile.stale ? 0.45 : 1; }
-                if !root.simplified && (!tile.has-frame || !tile.connected || tile.stale): Text {
-                    text: tile.status; color: tile.online ? #ffffff : DeviceCardStyle.offline-placeholder; font-size: 12px;
-                    horizontal-alignment: center; vertical-alignment: center;
-                    wrap: word-wrap;
+            // One card per device, padding 12, radius 12.
+            card := Card {
+                x: root.cell-gutter; y: root.cell-gutter;
+                width: parent.width - root.cell-gutter * 2;
+                height: parent.height - root.cell-gutter * 2;
+                fill: Theme.surface-raised;
+                // Hover wash inside the edge.
+                Rectangle {
+                    x: 1px; y: 1px;
+                    width: parent.width - 2px; height: parent.height - 2px;
+                    border-radius: Theme.radius-lg - 1px;
+                    background: Theme.wash-hover;
+                    opacity: tile-touch.has-hover && !tile.selected && !tile-touch.pressed ? 1 : 0;
+                    animate opacity { duration: Theme.motion-hover; easing: ease; }
                 }
-            }
-            Text {
-                visible: !root.simplified; x: 9px; y: parent.height - 30px;
-                width: parent.width - self.x - (tile-touch.has-hover && !root.batch ? DeviceCardStyle.toolbar-width + 12px : root.batch ? 35px : 9px);
-                height: 24px; text: tile.name; color: tile.online ? #24272d : DeviceCardStyle.offline-text; font-size: 12px; overflow: elide; vertical-alignment: center;
-            }
-            if root.batch && !root.simplified: FlatSurface {
-                x: parent.width - 27px; y: parent.height - 27px;
-                width: 18px; height: 18px; border-radius: 4px;
-                background: tile.selected ? (tile-touch.pressed ? #254cc0 : tile-touch.has-hover ? #4574f0 : #3564e3)
-                    : tile-touch.pressed ? ControlStyle.pressed : tile-touch.has-hover ? ControlStyle.hover : ControlStyle.surface;
-                outline-color: tile.selected ? UiSurface.focus : tile-touch.has-hover ? UiSurface.hover : UiSurface.edge;
-                animate background, outline-color { duration: 120ms; }
-                if tile.selected: Text {
-                    text: FontAwesomeIcons.check; color: white;
-                    font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 11px;
-                    horizontal-alignment: center; vertical-alignment: center;
+                // Press lands on pointer-down.
+                Rectangle {
+                    x: 1px; y: 1px;
+                    width: parent.width - 2px; height: parent.height - 2px;
+                    border-radius: Theme.radius-lg - 1px;
+                    background: Theme.wash-press;
+                    opacity: tile-touch.pressed && !tile.selected ? 1 : 0;
+                    animate opacity { duration: Theme.motion-press; easing: ease; }
+                }
+                // 16:10 preview well.
+                thumb := Rectangle {
+                    x: root.card-inset; y: root.card-inset;
+                    width: parent.width - root.card-inset * 2;
+                    height: root.card-preview-height;
+                    background: Theme.surface-sunken;
+                    border-radius: Theme.radius-md;
+                    clip: true;
+                    if tile.has-frame && tile.online: Image {
+                        width: parent.width; height: parent.height;
+                        source: tile.frame; image-fit: cover;
+                        opacity: tile.stale ? 0.45 : 1;
+                    }
+                    if !root.simplified && (!tile.has-frame || !tile.connected || tile.stale): Text {
+                        width: parent.width - Theme.space-4;
+                        height: parent.height;
+                        x: Theme.space-2;
+                        text: tile.status;
+                        color: Theme.ink-muted;
+                        font-family: Theme.font;
+                        font-size: Theme.text-caption;
+                        font-weight: Theme.text-caption-weight;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    StatusChip {
+                        x: parent.width - self.width - Theme.space-2;
+                        y: Theme.space-2;
+                        text: tile-card.presence;
+                        tone: tile.online ? Theme.success
+                            : tile.presence-known ? Theme.ink-subtle : Theme.warning;
+                    }
+                }
+                Body {
+                    visible: !root.simplified;
+                    x: root.card-inset;
+                    y: root.card-inset + root.card-preview-height + Theme.space-2;
+                    width: parent.width - root.card-inset * 2 - (root.batch ? 26px : 0px);
+                    height: 20px;
+                    text: tile.name;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+                Muted {
+                    visible: !root.simplified;
+                    x: root.card-inset;
+                    y: root.card-inset + root.card-preview-height + Theme.space-2 + 20px;
+                    width: parent.width - root.card-inset * 2 - (root.batch ? 26px : 0px);
+                    height: 20px;
+                    text: tile-card.meta;
+                    overflow: elide;
+                    // The meta line hands its space to the quick actions on hover.
+                    opacity: tile-touch.has-hover && !root.batch && !root.dragging ? 0 : 1;
+                    animate opacity { duration: Theme.motion-hover; easing: ease; }
+                }
+                // Edge: hairline at rest, strong on hover, 2px accent when selected.
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    border-width: tile.selected ? 2px : 1px;
+                    border-color: tile.selected ? Theme.accent
+                        : tile-touch.has-hover && !root.dragging ? Theme.border-strong
+                        : transparent;
+                    animate border-color { duration: Theme.motion-hover; easing: ease; }
                 }
             }
             tile-touch := Rectangle {
-                x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                x: root.cell-gutter; y: root.cell-gutter;
+                width: parent.width - root.cell-gutter * 2;
+                height: parent.height - root.cell-gutter * 2;
                 private property <bool> has-hover: grid.has-hover && grid.hover-index == index;
                 private property <bool> pressed: grid.pressed && root.drag-source == tile.id;
                 function show-details() {
                     // Avoid covering the per-device action buttons with a tooltip.
-                    if root.resizing || root.drag-source != "" || (grid.mouse-y - tile-card.y >= tile-card.height - 30px && !root.simplified) { root.device-tooltip-id = ""; return; }
+                    if root.resizing || root.drag-source != "" || (grid.mouse-y - tile-card.y >= tile-card.height - 40px && !root.simplified) { root.device-tooltip-id = ""; return; }
                     root.show-device-details(tile, grid.x + grid.mouse-x, grid.y + grid.mouse-y);
                 }
                 changed has-hover => {
                     if self.has-hover { self.show-details(); }
                     else if root.device-tooltip-id == tile.id { root.device-tooltip-id = ""; }
                 }
-                private property <bool> over-actions: grid.mouse-y - tile-card.y >= tile-card.height - 30px;
+                private property <bool> over-actions: grid.mouse-y - tile-card.y >= tile-card.height - 40px;
                 changed over-actions => { if self.has-hover { self.show-details(); } }
+                // Selection check in the preview corner; the model owns the state.
+                if root.batch && !root.simplified: Check {
+                    x: root.card-inset + Theme.space-2;
+                    y: root.card-inset + Theme.space-2;
+                    checked: tile.selected;
+                    interactive: false;
+                }
                 if tile-touch.has-hover && !root.dragging && !root.resizing && !root.batch && !root.simplified: DeviceCardActions {
-                    x: parent.width - self.width; y: parent.height - 23px;
+                    x: parent.width - self.width - root.card-inset;
+                    y: parent.height - self.height - root.card-inset;
                     remove-label: GalleryStrings.texts[168];
                     connected: tile.connected;
                     edit-alias => { root.action("release", ""); root.edit-alias(tile.id, tile.name); }
@@ -550,82 +613,121 @@ export component GalleryView inherits Rectangle {
             }
         }
         // Draw each table line once, continuously across occupied and empty cells.
-        for column in root.columns + 1: SurfaceSeparator {
+        // The lines are invisible at rest and appear only while resizing.
+        for column in root.columns + 1: Rectangle {
             visible: root.count > 0;
             x: min(column * root.card-width, grid.table-width - 1px);
             y: 0px;
             width: 1px; height: grid.table-height;
-            vertical: true; outline-color: root.resizing || (grid.has-hover && grid.edge-x != 0 && grid.column-line == column)
-                ? UiSurface.focus : UiSurface.separator;
+            background: root.resizing || (grid.has-hover && grid.edge-x != 0 && grid.column-line == column)
+                ? Theme.accent : transparent;
         }
-        for row in root.rows + 1: SurfaceSeparator {
+        for row in root.rows + 1: Rectangle {
             visible: root.count > 0;
             x: 0px;
             y: min(row * root.card-height, grid.table-height - 1px);
             width: grid.table-width; height: 1px;
-            outline-color: root.resizing || (grid.has-hover && grid.edge-y != 0 && grid.row-line == row)
-                ? UiSurface.focus : UiSurface.separator;
+            background: root.resizing || (grid.has-hover && grid.edge-y != 0 && grid.row-line == row)
+                ? Theme.accent : transparent;
         }
-        if root.drag-target >= 0: FlatSurface {
-            x: mod(root.drag-target, root.columns) * root.card-width + 1px;
-            y: floor(root.drag-target / root.columns) * root.card-height + 1px;
-            width: root.card-width - 2px; height: root.card-height - 2px;
-            background: #76aeea26; outline-color: UiSurface.focus;
+        if root.drag-target >= 0: Rectangle {
+            x: mod(root.drag-target, root.columns) * root.card-width + root.cell-gutter;
+            y: floor(root.drag-target / root.columns) * root.card-height + root.cell-gutter;
+            width: root.card-width - root.cell-gutter * 2;
+            height: root.card-height - root.cell-gutter * 2;
+            background: Theme.wash-selected;
+            border-radius: Theme.radius-lg;
+            border-width: 2px;
+            border-color: Theme.accent;
         }
-        if root.count == 0: Text {
-            text: root.simplified
-                ? GalleryStrings.texts[169]
-                : GalleryStrings.texts[170];
-            color: #808080; horizontal-alignment: center; vertical-alignment: center;
+        // Empty state: one sentence plus the one action that fills the wall.
+        if root.count == 0: Rectangle {
+            Muted {
+                y: (parent.height - 52px) / 2;
+                width: parent.width;
+                height: 20px;
+                text: root.simplified
+                    ? GalleryStrings.texts[169]
+                    : GalleryStrings.texts[170];
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            if !root.simplified: Link {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - 52px) / 2 + 28px;
+                text: GalleryStrings.texts[190];
+                clicked => { root.action("add-open", ""); root.adding = true; }
+            }
         }
     }
+
+    // ---- focused device ----------------------------------------------------
     focus-view := Rectangle {
         visible: root.focused.id != "";
-        x: 29px; y: toolbar.y; width: parent.width - 58px;
-        height: footer.y - 12px - self.y;
+        x: Theme.pane-padding; y: 0px;
+        width: parent.width - Theme.pane-padding * 2;
+        height: footer.y - Theme.space-3 - self.y;
         HorizontalLayout {
-            x: 0px; y: 0px; width: parent.width - root.view-controls-space; height: 24px; spacing: 8px;
-            GalleryButton { width: 52px; text: GalleryStrings.texts[135]; clicked => { root.action("focus", ""); } }
-            Rectangle {
-                horizontal-stretch: 1; min-width: 0px;
-                Text { x: 0px; width: parent.width; height: parent.height; text: root.focused.name; color: root.focused.online ? #303943 : DeviceCardStyle.offline-text; font-size: 12px; font-weight: 600; overflow: elide; horizontal-alignment: left; vertical-alignment: center; }
+            x: 0px; y: (Theme.head-height - Theme.control-height) / 2;
+            width: parent.width - root.view-controls-space;
+            height: Theme.control-height;
+            spacing: Theme.space-2;
+            alignment: center;
+            Link {
+                text: GalleryStrings.texts[135];
+                clicked => { root.action("focus", ""); }
             }
-            Rectangle {
-                width: min(focus-state.preferred-width + 16px, 110px); height: 22px;
-                border-radius: UiRadius.control;
-                background: root.controlling ? #e7f1fd : #f0f2f5;
-                focus-state := Text {
-                    x: 8px; width: parent.width - 16px; height: parent.height;
-                    text: root.group-controlling ? GalleryStrings.texts[171]
-                        : root.controlling ? GalleryStrings.texts[172]
-                        : root.focused.connected && root.focused.has-frame && !root.focused.stale
-                            ? GalleryStrings.texts[173] : root.focused.status;
-                    font-size: 10px; color: root.controlling ? #3e77b3 : #6b7480; vertical-alignment: center; overflow: elide;
-                }
+            Body {
+                text: root.focused.name;
+                font-weight: 500;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: elide;
             }
-            GalleryToolbarButton {
-                horizontal-padding: root.toolbar-button-padding;
-                primary: root.group-controlling;
+            focus-state := StatusChip {
+                text: root.group-controlling ? GalleryStrings.texts[171]
+                    : root.controlling ? GalleryStrings.texts[172]
+                    : root.focused.connected && root.focused.has-frame && !root.focused.stale
+                        ? GalleryStrings.texts[173] : root.focused.status;
+                tone: root.controlling ? Theme.accent
+                    : root.focused.online ? Theme.success : Theme.ink-subtle;
+            }
+            BtnOutline {
                 enabled: root.group-controlling || (root.focused.connected && root.focused.has-frame && !root.focused.stale);
                 text: root.group-controlling ? GalleryStrings.texts[174] : GalleryStrings.texts[175];
-                alternate-text: root.group-controlling ? GalleryStrings.texts[175] : GalleryStrings.texts[174];
                 accessible-role: button;
                 accessible-label: self.text + GalleryStrings.texts[176];
                 accessible-action-default => { self.clicked(); }
                 clicked => { root.action(root.group-controlling ? "group-release" : "group-control", root.focused.id); }
             }
-            GalleryButton { width: 100px; primary: true; enabled: !root.focused.connected || root.controlling || (root.focused.has-frame && !root.focused.stale); text: root.focused.connected ? (root.controlling ? GalleryStrings.texts[177] : GalleryStrings.texts[178]) : GalleryStrings.texts[37]; clicked => { root.action(root.focused.connected ? (root.controlling ? "release" : "control") : "connect", root.focused.id); } }
+            Btn {
+                width: 108px;
+                enabled: !root.focused.connected || root.controlling || (root.focused.has-frame && !root.focused.stale);
+                text: root.focused.connected ? (root.controlling ? GalleryStrings.texts[177] : GalleryStrings.texts[178]) : GalleryStrings.texts[37];
+                clicked => { root.action(root.focused.connected ? (root.controlling ? "release" : "control") : "connect", root.focused.id); }
+            }
         }
-        FlatSurface {
-            x: 0px; y: rail.visible ? focus-divider.y + focus-divider.height : 36px;
-            width: parent.width; height: parent.height - self.y;
-            background: root.focused.online ? #eff1f4 : DeviceCardStyle.offline-background; border-radius: UiRadius.surface;
-            outline-color: root.controlling ? UiSurface.focus : UiSurface.edge;
+        // The remote picture sits in a sunken well; its edge marks control.
+        Rectangle {
+            x: 0px;
+            y: rail.visible ? focus-divider.y + focus-divider.height : 48px;
+            width: parent.width;
+            height: parent.height - self.y;
+            background: Theme.surface-sunken;
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: root.controlling ? Theme.accent : Theme.border;
+            animate border-color { duration: Theme.motion-press; easing: ease; }
             video := Rectangle {
-                x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
-                background: root.focused.online ? #24272d : DeviceCardStyle.offline-preview;
+                x: Theme.space-2; y: Theme.space-2;
+                width: parent.width - Theme.space-4;
+                height: parent.height - Theme.space-4;
+                background: Theme.surface-sunken;
+                border-radius: Theme.radius-md;
+                clip: true;
                 if root.focused.has-frame && root.focused.online: Image {
-                    width: parent.width; height: parent.height; source: root.focused.frame; image-fit: contain;
+                    width: parent.width; height: parent.height;
+                    source: root.focused.frame; image-fit: contain;
                     opacity: root.focused.stale || !root.focused.connected ? 0.4 : 1;
                 }
                 video-focus := FocusScope {
@@ -672,12 +774,23 @@ export component GalleryView inherits Rectangle {
                 if video-pointer.has-hover && root.controlling && !root.input-suspended: AdjustedPointer {
                     shape: root.remote-cursor-shape;
                 }
-                if !root.focused.has-frame || root.focused.stale || !root.focused.connected: Text { text: root.focused.status; color: root.focused.online ? white : DeviceCardStyle.offline-placeholder; horizontal-alignment: center; vertical-alignment: center; }
+                if !root.focused.has-frame || root.focused.stale || !root.focused.connected: Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.focused.status;
+                    color: Theme.ink-muted;
+                    font-family: Theme.font;
+                    font-size: Theme.text-body;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
             }
         }
+        // Thumbnail rail: one card per other device, horizontally scrolled.
         rail := ScrollView {
             visible: root.focus-rail-visible;
-            x: 0px; y: 36px; width: parent.width; height: root.rail-card-height + 14px;
+            x: 0px; y: 48px;
+            width: parent.width;
+            height: root.rail-card-height + 14px;
             // Reserve 14px below the cards for the horizontal scrollbar.
             viewport-width: max(self.width, max(0, root.tiles.length - 1) * root.rail-slot-width);
             viewport-height: self.height;
@@ -693,34 +806,63 @@ export component GalleryView inherits Rectangle {
             }
             changed viewport-x => { root.device-tooltip-id = ""; }
             HorizontalLayout {
-                x: 0px; y: 0px; height: root.rail-card-height; spacing: 0px; padding: 0px;
+                x: 0px; y: 0px;
+                height: root.rail-card-height;
+                spacing: 0px; padding: 0px;
                 for tile in root.tiles: rail-slot := Rectangle {
                     // Collapse the focused tile and its gap without changing the page model.
                     width: tile.id == root.focused.id ? 0px : root.rail-slot-width;
-                    height: root.rail-card-height; visible: tile.id != root.focused.id;
-                    rail-card := FlatSurface {
+                    height: root.rail-card-height;
+                    visible: tile.id != root.focused.id;
+                    rail-card := Card {
                         private property <string> presence: tile.online ? GalleryStrings.texts[166]
                             : tile.presence-known ? GalleryStrings.texts[167] : GalleryStrings.texts[100];
                         private property <string> details: tile.name + "\n" + tile.host-name + "\n" + (tile.endpoint == "" ? "ID: " + tile.id : tile.endpoint) + "\n" + tile.group-names + "\n" + self.presence;
-                        width: root.rail-preview-width + 10px; height: root.rail-card-height; border-radius: UiRadius.surface;
-                        background: tile.online ? #f5f6f8 : DeviceCardStyle.offline-background; outline-color: UiSurface.edge;
+                        width: root.rail-preview-width + root.card-inset;
+                        height: root.rail-card-height;
+                        radius: Theme.radius-md;
                         accessible-role: button;
                         accessible-label: self.details;
                         accessible-action-default => { root.action("focus", tile.id); }
                         changed details => { if rail-touch.has-hover { rail-touch.show-details(); } }
                         Rectangle {
-                            x: 5px; y: 5px; width: root.rail-preview-width; height: root.rail-preview-height; background: tile.online ? #24272d : DeviceCardStyle.offline-preview;
-                            if tile.has-frame && tile.online: Image { width: parent.width; height: parent.height; source: tile.frame; image-fit: contain; opacity: tile.stale || !tile.connected ? 0.4 : 1; }
+                            x: root.card-inset / 2; y: root.card-inset / 2;
+                            width: root.rail-preview-width;
+                            height: root.rail-preview-height;
+                            background: Theme.surface-sunken;
+                            border-radius: Theme.radius-xs;
+                            clip: true;
+                            if tile.has-frame && tile.online: Image {
+                                width: parent.width; height: parent.height;
+                                source: tile.frame; image-fit: cover;
+                                opacity: tile.stale || !tile.connected ? 0.4 : 1;
+                            }
                             if !root.simplified && (!tile.has-frame || tile.stale || !tile.connected): Text {
-                                text: tile.status; color: tile.online ? #e2e6ed : DeviceCardStyle.offline-placeholder; font-size: 10px; overflow: elide;
+                                width: parent.width;
+                                height: parent.height;
+                                text: tile.status;
+                                color: Theme.ink-muted;
+                                font-family: Theme.font;
+                                font-size: Theme.text-micro;
+                                overflow: elide;
                                 horizontal-alignment: center; vertical-alignment: center;
                             }
                         }
-                        Text {
-                            visible: !root.simplified;
-                            x: 7px; y: root.rail-preview-height + 6px; width: parent.width - 14px; height: 16px;
-                            text: tile.name; color: tile.online ? #303943 : DeviceCardStyle.offline-text; font-size: 11px;
-                            overflow: elide; vertical-alignment: center;
+                        if !root.simplified: Muted {
+                            x: root.card-inset / 2;
+                            y: root.rail-preview-height + 6px;
+                            width: parent.width - root.card-inset;
+                            height: 20px;
+                            text: tile.name;
+                            font-size: Theme.text-micro;
+                            overflow: elide;
+                        }
+                        // Edge highlight on hover; no scaling, no shadow.
+                        Rectangle {
+                            border-radius: Theme.radius-md;
+                            border-width: 1px;
+                            border-color: rail-touch.has-hover ? Theme.border-strong : transparent;
+                            animate border-color { duration: Theme.motion-hover; easing: ease; }
                         }
                         rail-touch := TouchArea {
                             function show-details() {
@@ -740,17 +882,18 @@ export component GalleryView inherits Rectangle {
                 }
             }
         }
+        // Drag handle: a 2px line that turns accent while it is being dragged.
         focus-divider := Rectangle {
             visible: root.focus-rail-visible;
-            x: 0px; y: rail.y + rail.height; width: parent.width; height: 12px;
+            x: 0px; y: rail.y + rail.height;
+            width: parent.width; height: 12px;
             private property <bool> highlighted: divider-touch.has-hover || root.focus-resizing || divider-focus.has-focus;
-            SurfaceSeparator {
-                x: 0px; y: 5px; width: parent.width; height: 1px;
-                outline-color: focus-divider.highlighted ? UiSurface.focus : UiSurface.separator;
-            }
             Rectangle {
-                x: (parent.width - self.width) / 2; y: 4px; width: 36px; height: 3px; border-radius: 1.5px;
-                background: focus-divider.highlighted ? #6dabea : #bcc4ce;
+                x: (parent.width - self.width) / 2;
+                y: 5px;
+                width: 36px; height: 2px;
+                border-radius: 1px;
+                background: focus-divider.highlighted ? Theme.accent : Theme.border-strong;
             }
             divider-focus := FocusScope {
                 width: parent.width; height: parent.height;
@@ -803,27 +946,35 @@ export component GalleryView inherits Rectangle {
             }
         }
     }
+
+    // ---- status bar: hairline, one summary line, network, pager ------------
     Rectangle {
-        y: parent.height - 44px; height: 44px; background: #fafbfc;
-        SurfaceSeparator { y: 0px; width: parent.width; height: 1px; outline-color: UiSurface.separator; }
+        y: parent.height - Theme.head-height;
+        height: Theme.head-height;
+        background: Theme.canvas;
+        Divider { y: 0px; width: parent.width; }
     }
-    // Connection status and pagination remain available in every selection state.
     footer := Rectangle {
-        x: root.simplified ? 12px : toolbar.x; y: parent.height - 34px;
-        width: parent.width - self.x * 2; height: 24px;
+        x: Theme.pane-padding;
+        y: parent.height - Theme.head-height + (Theme.head-height - Theme.control-height) / 2;
+        width: parent.width - self.x * 2;
+        height: Theme.control-height;
         status-area := Rectangle {
-            x: 0px; y: 0px; width: parent.width - 124px; height: parent.height;
-            connection-count := Text {
-                x: 0px; width: min(self.preferred-width, parent.width - network-button.width - 12px); height: parent.height;
+            x: 0px; y: 0px;
+            width: parent.width - pager.width - Theme.space-4;
+            height: parent.height;
+            connection-count := Muted {
+                x: 0px;
+                width: min(self.preferred-width, parent.width - network-button.width - Theme.space-4);
+                height: parent.height;
                 text: root.group-controlling
                     ? GalleryStrings.texts[180]
                     : root.connected-summary;
-                color: #62666d; vertical-alignment: center; font-size: 11px; overflow: elide;
+                overflow: elide;
             }
-            network-button := SecondaryButton {
-                x: connection-count.x + connection-count.width + 12px;
-                width: 64px; height: parent.height;
-                outline-color: UiSurface.edge; border-radius: UiRadius.control;
+            network-button := Link {
+                x: connection-count.x + connection-count.width + Theme.space-4;
+                y: (parent.height - self.height) / 2;
                 text: GalleryStrings.texts[181];
                 accessible-role: button;
                 accessible-label: self.text;
@@ -832,31 +983,123 @@ export component GalleryView inherits Rectangle {
             }
         }
         pager := HorizontalLayout {
-            x: parent.width - self.width; y: 0px; width: 112px; height: 24px; spacing: 6px;
-            previous-page := GalleryButton { primary: root.drag-page-direction < 0; width: 24px; text: "‹"; text-size: 16px; enabled: root.page > 0; clicked => { root.action("page", "previous"); } }
-            Text { text: (root.page + 1) + " / " + root.pages; min-width: 0px; overflow: elide; horizontal-alignment: center; vertical-alignment: center; }
-            next-page := GalleryButton { primary: root.drag-page-direction > 0; width: 24px; text: "›"; text-size: 16px; enabled: root.page + 1 < root.pages; clicked => { root.action("page", "next"); } }
+            x: parent.width - self.width; y: 0px;
+            width: 124px; height: Theme.control-height;
+            spacing: Theme.space-1;
+            alignment: center;
+            previous-page := IconBtn {
+                glyph: WallGlyph.angle-left;
+                glyph-size: Theme.icon-sm;
+                enabled: root.page > 0;
+                active: root.drag-page-direction < 0;
+                tooltip: "";
+                clicked => { root.action("page", "previous"); }
+            }
+            Muted {
+                width: 56px;
+                height: parent.height;
+                text: (root.page + 1) + " / " + root.pages;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            next-page := IconBtn {
+                glyph: WallGlyph.angle-right;
+                glyph-size: Theme.icon-sm;
+                enabled: root.page + 1 < root.pages;
+                active: root.drag-page-direction > 0;
+                tooltip: "";
+                clicked => { root.action("page", "next"); }
+            }
         }
     }
-    // Paint the fullscreen tooltip above the grid/rail, below modal overlays.
+    // Quiet, icon-only view controls; paint above the grid, below modal overlays.
     view-controls := HorizontalLayout {
-        x: parent.width - (root.simplified ? 12px : 29px) - self.width;
-        y: toolbar.y; width: root.view-controls-width; height: toolbar.height; spacing: 6px;
-        compact-toggle := GalleryToolbarButton {
-            horizontal-padding: root.toolbar-button-padding;
-            primary: root.simplified;
-            alternate-text: GalleryStrings.texts[182];
-            text: root.simplified ? GalleryStrings.texts[182]
-                : GalleryStrings.texts[183];
+        x: parent.width - Theme.pane-padding - self.width;
+        y: (Theme.head-height - Theme.control-height) / 2;
+        width: root.view-controls-width;
+        height: Theme.control-height;
+        spacing: Theme.space-2;
+        compact-toggle := IconBtn {
+            glyph: root.simplified ? WallGlyph.expand : WallGlyph.compress;
+            glyph-size: Theme.icon-sm;
+            active: root.simplified;
+            tooltip: root.simplified ? GalleryStrings.texts[182] : GalleryStrings.texts[183];
             clicked => { root.toggle-simplified(); }
         }
-        IconButton {
-            width: 24px; height: 24px;
-            border-radius: UiRadius.control;
-            normal-background: ControlStyle.surface;
-            icon: root.fullscreen ? FontAwesomeIcons.compress : FontAwesomeIcons.expand;
+        IconBtn {
+            glyph: root.fullscreen ? WallGlyph.compress : WallGlyph.expand;
+            glyph-size: Theme.icon-sm;
             tooltip: root.fullscreen ? GalleryStrings.texts[184] : GalleryStrings.texts[185];
             clicked => { root.toggle-fullscreen(); }
+        }
+    }
+    // Batch selection: one floating strip, outline actions, exactly one filled.
+    batch-bar := Floating {
+        level: 2;
+        visible: root.batch && !root.simplified && root.focused.id == ""
+            && !root.adding && !root.importing && !root.confirming;
+        x: (parent.width - self.width) / 2;
+        y: footer.y - self.height - Theme.space-2;
+        width: min(600px, parent.width - Theme.space-6);
+        height: 44px;
+        z: 9;
+        HorizontalLayout {
+            x: Theme.space-2; y: (parent.height - Theme.control-height) / 2;
+            width: parent.width - Theme.space-4;
+            height: Theme.control-height;
+            spacing: Theme.space-2;
+            alignment: center;
+            Heading {
+                text: GalleryStrings.texts[156] + root.selected-count + GalleryStrings.texts[52];
+                min-width: 0px;
+                overflow: elide;
+            }
+            if root.hidden-selected > 0: Muted {
+                text: GalleryStrings.texts[157] + root.hidden-selected;
+                min-width: 0px;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; min-width: Theme.space-2; }
+            Link {
+                text: root.count > 0 && root.selected-count == root.count
+                    ? GalleryStrings.texts[158]
+                    : GalleryStrings.texts[159];
+                enabled: root.count > 0;
+                clicked => { root.action("all-select", ""); }
+            }
+            BtnOutline {
+                text: GalleryStrings.texts[36];
+                enabled: root.selected-count > 0;
+                clicked => { root.confirm-action("disconnect", self.text); }
+            }
+            Btn {
+                text: GalleryStrings.texts[37];
+                enabled: root.selected-count > 0;
+                clicked => { root.action("connect", ""); }
+            }
+            batch-menu := GalleryMenuButton {
+                width: Theme.control-height;
+                height: Theme.control-height;
+                compact-trigger: true;
+                compact-menu: true;
+                trigger-glyph: WallGlyph.ellipsis;
+                enabled: root.selected-count > 0;
+                text: GalleryStrings.texts[68];
+                menu-width: 180px;
+                items: [
+                    {label: root.selected-audio-muted ? GalleryStrings.texts[160] : GalleryStrings.texts[161], enabled: root.selected-audio-available},
+                    {label: GalleryStrings.texts[162], enabled: root.selected-count > 0},
+                ];
+                opened => { root.device-tooltip-id = ""; root.action("release", ""); }
+                selected(index) => {
+                    if index == 0 { root.action(root.selected-audio-muted ? "unmute" : "mute", ""); }
+                    else { root.confirm-action("file", GalleryStrings.texts[162]); }
+                }
+            }
+            Link {
+                text: GalleryStrings.texts[164];
+                clicked => { root.batch = false; root.action("selection", ""); }
+            }
         }
     }
     for edge in 2: Rectangle {
@@ -864,208 +1107,432 @@ export component GalleryView inherits Rectangle {
         private property <bool> active: root.drag-page-direction == (edge == 0 ? -1 : 1);
         x: edge == 0 ? 0px : parent.width - self.width; y: 0px;
         width: root.drag-edge-width; height: parent.height; z: 8;
-        background: self.active ? #76aeea38 : #76aeea14;
+        background: self.active ? Theme.wash-selected : Theme.wash-hover;
         Text {
-            text: edge == 0 ? "‹" : "›"; font-size: 24px;
-            color: parent.active ? #357bc0 : #7ba2c9;
+            width: parent.width; height: parent.height;
+            text: edge == 0 ? "‹" : "›";
+            font-family: Theme.font;
+            font-size: Theme.text-title;
+            color: parent.active ? Theme.accent : Theme.ink-subtle;
             horizontal-alignment: center; vertical-alignment: center;
         }
     }
-    if root.dragging: FlatSurface {
-        x: clamp(grid.x + root.drag-x + 14px, 8px, parent.width - self.width - 8px);
-        y: clamp(grid.y + root.drag-y + 14px, 8px, footer.y - self.height - 12px);
-        width: 224px; height: max(54px, drag-hint.y + drag-hint.height + 9px); z: 10;
-        background: white; outline-color: UiSurface.focus; border-radius: UiRadius.surface;
+    if root.dragging: Floating {
+        level: 2;
+        x: clamp(grid.x + root.drag-x + 14px, Theme.space-2, parent.width - self.width - Theme.space-2);
+        y: clamp(grid.y + root.drag-y + 14px, Theme.space-2, footer.y - self.height - Theme.space-3);
+        width: 224px;
+        height: max(54px, drag-hint.y + drag-hint.height + 9px);
+        z: 10;
+        border-radius: Theme.radius-md;
         Rectangle {
-            x: 8px; y: 9px; width: 64px; height: 36px;
-            background: root.dragged-tile.online ? #24272d : DeviceCardStyle.offline-preview;
+            x: Theme.space-2; y: 9px;
+            width: 64px; height: 36px;
+            background: Theme.surface-sunken;
+            border-radius: Theme.radius-xs;
+            clip: true;
             if root.dragged-tile.has-frame && root.dragged-tile.online: Image {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
                 source: root.dragged-tile.frame; image-fit: contain;
             }
         }
-        Text { x: 80px; y: 8px; width: parent.width - 88px; height: 18px; text: root.dragged-tile.name; font-size: 12px; color: #303943; overflow: elide; }
-        drag-hint := Text {
-            x: 80px; y: 29px; width: parent.width - 88px; height: max(16px, self.preferred-height);
+        Body {
+            x: Theme.space-2 + 72px; y: 6px;
+            width: parent.width - self.x - Theme.space-2;
+            height: 20px;
+            text: root.dragged-tile.name;
+            font-weight: 500;
+            overflow: elide;
+        }
+        drag-hint := Muted {
+            x: Theme.space-2 + 72px; y: 28px;
+            width: parent.width - self.x - Theme.space-2;
+            height: max(16px, self.preferred-height);
             text: root.drag-page-direction != 0 ? GalleryStrings.texts[186]
                 : root.drag-target >= 0 ? GalleryStrings.texts[187]
                 : GalleryStrings.texts[188];
-            font-size: 10px; color: #527ca8; wrap: word-wrap;
+            wrap: word-wrap;
         }
     }
-    if root.swap-save-failed: FlatSurface {
-        x: (parent.width - self.width) / 2; y: footer.y - self.height - 14px;
-        width: min(420px, parent.width - 32px); height: 36px; z: 10;
-        background: #fff2f0; outline-color: UiSurface.edge; border-radius: UiRadius.surface;
-        Text { x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; font-size: 12px; color: #9d4339; vertical-alignment: center;
-            text: GalleryStrings.texts[189]; overflow: elide;
+    if root.swap-save-failed: Floating {
+        level: 2;
+        x: (parent.width - self.width) / 2;
+        y: footer.y - self.height - 14px;
+        width: min(420px, parent.width - Theme.space-6);
+        height: 36px;
+        z: 10;
+        border-radius: Theme.radius-sm;
+        Body {
+            x: Theme.space-3; y: 0px;
+            width: parent.width - Theme.space-3 * 2;
+            height: parent.height;
+            text: GalleryStrings.texts[189];
+            color: Theme.danger;
+            overflow: elide;
         }
     }
     // Device details are rendered by MainWindow; resize hints stay local.
-    if root.device-tooltip-visible && (root.device-tooltip-id == "resize-grid" || root.device-tooltip-id == "resize-focus"): FlatSurface {
-        x: clamp(root.device-tooltip-x, 8px, parent.width - self.width - 8px);
-        y: clamp(root.device-tooltip-y + self.height > footer.y ? root.device-tooltip-y - self.height - 8px : root.device-tooltip-y, 4px, parent.height - self.height - 4px);
-        width: min(320px, parent.width - 16px); height: device-tooltip-label.preferred-height + 16px;
-        background: #22252bf2; outline-color: UiSurface.edge; border-radius: UiRadius.control;
-        device-tooltip-label := Text {
-            x: 8px; y: 8px; width: parent.width - 16px;
-            text: root.device-tooltip-text; color: white; font-size: 11px; wrap: word-wrap;
+    if root.device-tooltip-visible && (root.device-tooltip-id == "resize-grid" || root.device-tooltip-id == "resize-focus"): Floating {
+        level: 2;
+        x: clamp(root.device-tooltip-x, Theme.space-2, parent.width - self.width - Theme.space-2);
+        y: clamp(root.device-tooltip-y + self.height > footer.y ? root.device-tooltip-y - self.height - 8px : root.device-tooltip-y, Theme.space-1, parent.height - self.height - Theme.space-1);
+        width: min(320px, parent.width - Theme.space-4);
+        height: device-tooltip-label.preferred-height + 16px;
+        border-radius: Theme.radius-sm;
+        device-tooltip-label := Muted {
+            x: Theme.space-2; y: Theme.space-2;
+            width: parent.width - Theme.space-4;
+            text: root.device-tooltip-text;
+            wrap: word-wrap;
         }
     }
+
+    // ---- add device --------------------------------------------------------
     if root.adding: Rectangle {
-        background: #00000042;
+        z: 60;
+        Scrim { width: parent.width; height: parent.height; open: true; }
         TouchArea {}
-        add-dialog := FlatSurface {
-            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            width: 400px; height: 306px;
-            background: white; border-radius: UiRadius.surface; outline-color: UiSurface.edge;
-            // Measure both target labels so switching connection types preserves field alignment.
-            private property <length> field-x: 18px + max(66px, id-label.preferred-width,
-                ip-label.preferred-width, password-label.preferred-width, group-label.preferred-width) + 12px;
-            private property <length> field-width: self.width - self.field-x - 18px;
+        add-dialog := Floating {
+            level: 3;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(420px, parent.width - 48px);
+            height: 360px;
+            TouchArea {}
             function submit() {
                 if root.add-device(device-id.text, password.text, group.text, remember.checked, root.adding-ip) {
                     password.text = "";
                     root.adding = false;
                 }
             }
-            Text { x: 18px; y: 16px; height: 24px; text: GalleryStrings.texts[190]; font-size: 16px; }
-            id-label := Text { visible: !root.adding-ip; x: 18px; y: 56px; height: 30px; text: GalleryStrings.texts[191]; vertical-alignment: center; font-size: 12px; }
-            ip-label := Text { visible: root.adding-ip; x: 18px; y: 56px; height: 30px; text: GalleryStrings.texts[234]; vertical-alignment: center; font-size: 12px; }
-            device-id := RoundedLineEdit {
-                x: add-dialog.field-x; y: 56px; width: add-dialog.field-width; height: 30px;
-                placeholder-text: root.adding-ip ? "home.example.net:52888" : GalleryStrings.texts[192];
-                input-type: root.adding-ip ? InputType.text : InputType.number;
-                accepted => { password.focus(); }
+            Heading {
+                x: Theme.space-5; y: Theme.space-4;
+                width: parent.width - Theme.space-5 * 2;
+                height: 24px;
+                text: GalleryStrings.texts[190];
             }
-            password-label := Text { x: 18px; y: 100px; height: 30px; text: GalleryStrings.texts[193]; vertical-alignment: center; font-size: 12px; }
-            password := RoundedLineEdit {
-                x: add-dialog.field-x; y: 100px; width: add-dialog.field-width; height: 30px;
-                placeholder-text: GalleryStrings.texts[194];
-                input-type: InputType.password;
-                accepted => { group.focus(); }
+            Divider {
+                x: Theme.space-5; y: 52px;
+                width: parent.width - Theme.space-5 * 2;
             }
-            group-label := Text { x: 18px; y: 144px; height: 30px; text: GalleryStrings.texts[101]; vertical-alignment: center; font-size: 12px; }
-            group := RoundedLineEdit {
-                x: add-dialog.field-x; y: 144px; width: add-dialog.field-width; height: 30px;
-                placeholder-text: GalleryStrings.texts[195];
-                accepted => { add-dialog.submit(); }
+            Label {
+                x: Theme.space-5; y: 68px;
+                width: parent.width - Theme.space-5 * 2;
+                height: 16px;
+                text: root.adding-ip ? GalleryStrings.texts[234] : GalleryStrings.texts[191];
             }
-            remember := ImGuiCheckBox { x: add-dialog.field-x; y: 188px; }
-            Text { x: remember.x + 27px; y: 188px; height: 21px; text: GalleryStrings.texts[196]; font-size: 12px; vertical-alignment: center;
+            device-id := Field {
+                x: Theme.space-5; y: 88px;
+                width: parent.width - Theme.space-5 * 2;
+                height: Theme.field-height;
+                placeholder: root.adding-ip ? "home.example.net:52888" : GalleryStrings.texts[192];
+                numeric: !root.adding-ip;
+                mono: true;
+                submitted => { password.focus-input(); }
+            }
+            Label {
+                x: Theme.space-5; y: 132px;
+                width: parent.width - Theme.space-5 * 2;
+                height: 16px;
+                text: GalleryStrings.texts[193];
+            }
+            password := Field {
+                x: Theme.space-5; y: 152px;
+                width: parent.width - Theme.space-5 * 2;
+                height: Theme.field-height;
+                placeholder: GalleryStrings.texts[194];
+                secret: true;
+                submitted => { group.focus-input(); }
+            }
+            Label {
+                x: Theme.space-5; y: 196px;
+                width: parent.width - Theme.space-5 * 2;
+                height: 16px;
+                text: GalleryStrings.texts[101];
+            }
+            group := Field {
+                x: Theme.space-5; y: 216px;
+                width: parent.width - Theme.space-5 * 2;
+                height: Theme.field-height;
+                placeholder: GalleryStrings.texts[195];
+                submitted => { add-dialog.submit(); }
+            }
+            remember := Check {
+                x: Theme.space-5; y: 262px;
+            }
+            Body {
+                x: Theme.space-5 + 24px; y: 260px;
+                width: parent.width - Theme.space-5 * 2 - 24px;
+                height: 20px;
+                text: GalleryStrings.texts[196];
                 TouchArea { clicked => { remember.checked = !remember.checked; } }
             }
-            Text { x: 18px; y: parent.height - 90px; width: 364px; height: 28px; text: root.notice; color: #8e4740; font-size: 11px; wrap: word-wrap; overflow: elide; }
-            GalleryButton { x: 136px; y: parent.height - 46px; width: 72px; height: 28px; text: GalleryStrings.texts[33]; clicked => { password.text = ""; root.adding = false; } }
-            GalleryButton {
-                x: 218px; y: parent.height - 46px; width: 164px; height: 28px; primary: true;
+            Muted {
+                x: Theme.space-5; y: 292px;
+                width: parent.width - Theme.space-5 * 2;
+                height: 16px;
+                text: root.notice;
+                color: Theme.danger;
+                overflow: elide;
+            }
+            Btn {
+                x: parent.width - Theme.space-5 - self.width;
+                y: parent.height - Theme.space-4 - self.height;
+                width: 108px;
                 text: GalleryStrings.texts[197];
                 enabled: device-id.text != "" && password.text != "";
                 clicked => { add-dialog.submit(); }
             }
-        }
-    }
-    if root.importing: Rectangle {
-        background: #00000042;
-        TouchArea {}
-        FlatSurface {
-            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 440px; height: 378px;
-            background: white; border-radius: UiRadius.surface; outline-color: UiSurface.edge;
-            Text { x: 18px; y: 16px; height: 24px; text: GalleryStrings.texts[155]; font-size: 16px; }
-            Text { x: 18px; y: 44px; width: 404px; height: 18px; text: GalleryStrings.texts[198]; color: #62666d; font-size: 11px; }
-            ImGuiCheckBox { x: 18px; y: 74px; enabled: root.recent-available > 0; checked: root.recent-devices.length > 0 && root.recent-selected == root.recent-available; }
-            Text { x: 45px; y: 74px; height: 21px; text: GalleryStrings.texts[159]; color: root.recent-available > 0 ? #24272d : #92969e; font-size: 12px; vertical-alignment: center; }
-            TouchArea { x: 18px; y: 74px; width: 144px; height: 21px; enabled: root.recent-available > 0; clicked => { root.action("recent-all", ""); } }
-            Text { x: 224px; y: 74px; width: 198px; height: 21px; text: GalleryStrings.texts[199] + root.recent-selected + " / " + root.recent-available; horizontal-alignment: right; vertical-alignment: center; font-size: 12px; color: #62666d; }
-            FlatSurface {
-                x: 18px; y: 102px; width: 404px; height: 160px;
-                outline-color: UiSurface.edge; border-radius: UiRadius.surface; clip: true;
-                recent-list := ScrollView {
-                    x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
-                    viewport-width: self.width - 12px;
-                    viewport-height: max(self.height, root.recent-devices.length * 44px);
-                    for device[index] in root.recent-devices: Rectangle {
-                        y: index * 44px; width: recent-list.viewport-width; height: 44px;
-                        background: device.added ? ControlStyle.disabled
-                            : device.selected ? (row-touch.pressed ? ControlStyle.selected-pressed : row-touch.has-hover ? ControlStyle.selected-hover : ControlStyle.selected)
-                            : row-touch.pressed ? ControlStyle.pressed : row-touch.has-hover ? ControlStyle.hover : white;
-                        ImGuiCheckBox { x: 8px; y: 11px; enabled: !device.added; checked: device.added || device.selected; }
-                        Text { x: 36px; y: 3px; width: parent.width - 126px; height: 20px; text: device.name; color: device.added ? #92969e : #24272d; font-size: 12px; overflow: elide; vertical-alignment: center; }
-                        Text { x: 36px; y: 23px; width: parent.width - 126px; height: 16px; text: device.endpoint == "" ? device.id : device.endpoint; overflow: elide; font-size: 11px; color: device.added ? #92969e : #808080; }
-                        Rectangle { x: parent.width - 74px; y: 19px; width: 6px; height: 6px; border-radius: 3px; background: !device.added && device.online ? #21b567 : #92969e; }
-                        Text {
-                            x: parent.width - 61px; y: 12px; width: 57px; height: 20px;
-                            text: device.added ? GalleryStrings.texts[200] : device.online ? GalleryStrings.texts[166] : device.endpoint != "" ? GalleryStrings.texts[100] : GalleryStrings.texts[167];
-                            color: device.added ? #92969e : device.online ? #17854c : #808080; font-size: 11px; vertical-alignment: center;
-                        }
-                        row-touch := TouchArea { enabled: !device.added; clicked => { root.action("recent-select", device.id); } }
-                    }
-                }
-                if root.recent-devices.length == 0: Text { text: GalleryStrings.texts[89]; color: #808080; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
-                Rectangle {
-                    x: -UiRadius.surface; y: -UiRadius.surface;
-                    width: parent.width + 2 * UiRadius.surface;
-                    height: parent.height + 2 * UiRadius.surface;
-                    border-width: UiRadius.surface; border-radius: 2 * UiRadius.surface;
-                    border-color: white;
-                }
-                FlatSurface {
-                    width: parent.width; height: parent.height;
-                     border-radius: UiRadius.surface;
-                    outline-color: UiSurface.edge;
-                }
+            BtnOutline {
+                x: parent.width - Theme.space-5 - 108px - Theme.space-2 - self.width;
+                y: parent.height - Theme.space-4 - self.height;
+                width: 76px;
+                text: GalleryStrings.texts[33];
+                clicked => { password.text = ""; root.adding = false; }
             }
-            Text { x: 18px; y: 274px; width: 60px; height: 30px; text: GalleryStrings.texts[101]; font-size: 12px; vertical-alignment: center; }
-            import-group := RoundedLineEdit { x: 84px; y: 274px; width: 338px; height: 30px; text: root.import-group; placeholder-text: GalleryStrings.texts[195]; }
-            Text { x: 18px; y: 309px; width: 404px; height: 20px; text: root.notice; font-size: 11px; color: #8e4740; overflow: elide; }
-            GalleryButton { x: 192px; y: 336px; width: 72px; text: GalleryStrings.texts[33]; clicked => { root.importing = false; } }
-            GalleryButton { x: 274px; y: 336px; width: 148px; primary: true; text: GalleryStrings.texts[201]; enabled: root.recent-selected > 0; clicked => { if root.import-recent(import-group.text) { root.importing = false; } } }
         }
     }
-    if root.confirming: Rectangle {
-        background: #00000042; TouchArea {}
-        FlatSurface {
-            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            width: 360px; height: confirmation-list.height + 118px;
-            background: white; border-radius: UiRadius.surface; outline-color: UiSurface.edge;
-            Text {
-                x: 20px; y: 18px; width: parent.width - 132px; height: 24px;
-                text: root.action-code == "disconnect" ? GalleryStrings.texts[96] : root.action-name;
-                color: #24272d; font-size: 16px; font-weight: 600; vertical-alignment: center;
+
+    // ---- import recent -----------------------------------------------------
+    if root.importing: Rectangle {
+        z: 60;
+        Scrim { width: parent.width; height: parent.height; open: true; }
+        TouchArea {}
+        Floating {
+            level: 3;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(480px, parent.width - 48px);
+            height: min(440px, parent.height - 48px);
+            TouchArea {}
+            Heading {
+                x: Theme.space-5; y: Theme.space-4;
+                width: parent.width - Theme.space-5 * 2;
+                height: 24px;
+                text: GalleryStrings.texts[155];
+                overflow: elide;
+            }
+            Muted {
+                x: Theme.space-5; y: 46px;
+                width: parent.width - Theme.space-5 * 2;
+                height: 16px;
+                text: GalleryStrings.texts[198];
+                overflow: elide;
+            }
+            Divider {
+                x: Theme.space-5; y: 70px;
+                width: parent.width - Theme.space-5 * 2;
+            }
+            Link {
+                x: Theme.space-5; y: 78px;
+                text: root.recent-devices.length > 0 && root.recent-selected == root.recent-available
+                    ? GalleryStrings.texts[158]
+                    : GalleryStrings.texts[159];
+                enabled: root.recent-available > 0;
+                clicked => { root.action("recent-all", ""); }
+            }
+            Muted {
+                x: parent.width - Theme.space-5 - self.width; y: 78px;
+                text: GalleryStrings.texts[199] + root.recent-selected + " / " + root.recent-available;
+                horizontal-alignment: right;
             }
             Rectangle {
-                x: parent.width - 108px; y: 20px; width: 88px; height: 22px;
-                background: #eff3f8; border-radius: UiRadius.surface;
-                Text { text: GalleryStrings.device-count(root.selected-count); color: #626e7d; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            confirmation-list := FlatSurface {
-                x: 20px; y: 58px; width: parent.width - 40px;
-                height: clamp(root.selected-devices.length * 52px + 2px, 54px, 210px);
-                background: #fcfdfe; outline-color: UiSurface.edge; border-radius: UiRadius.surface; clip: true;
-                confirmation-scroll := ScrollView {
-                    x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                x: Theme.space-5; y: 108px;
+                width: parent.width - Theme.space-5 * 2;
+                height: parent.height - 248px;
+                background: Theme.surface-sunken;
+                border-radius: Theme.radius-md;
+                clip: true;
+                recent-list := ScrollView {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
                     viewport-width: self.width - 12px;
-                    viewport-height: max(self.height, root.selected-devices.length * 52px);
-                    for device[index] in root.selected-devices: Rectangle {
-                        y: index * 52px; width: confirmation-scroll.viewport-width; height: 52px;
-                        Text { x: 12px; y: 8px; width: parent.width - 32px - connection-badge.width; height: 18px; text: device.name; color: #303740; font-size: 12px; font-weight: 600; overflow: elide; vertical-alignment: center; }
-                        Text { x: 12px; y: 29px; width: parent.width - 32px - connection-badge.width; height: 16px; text: device.endpoint == "" ? "ID  " + device.id : device.endpoint; overflow: elide; color: #8a929e; font-size: 11px; vertical-alignment: center; }
-                        connection-badge := Rectangle {
-                            x: parent.width - self.width - 12px; y: 16px;
-                            width: GalleryStrings.language == 0 ? 68px : 104px; height: 20px; border-radius: 10px;
-                            background: device.connected ? #eaf6ee : #f0f2f5;
-                            Rectangle { x: 9px; y: 7px; width: 6px; height: 6px; border-radius: 3px; background: device.connected ? #27a762 : #a0a6b0; }
-                            Text { x: 21px; width: parent.width - 27px; height: parent.height; text: device.connected ? GalleryStrings.texts[202] : GalleryStrings.texts[203]; color: device.connected ? #348259 : #858d98; font-size: 10px; vertical-alignment: center; }
+                    viewport-height: max(self.height, root.recent-devices.length * Theme.row-height);
+                    horizontal-scrollbar-policy: always-off;
+                    for device[index] in root.recent-devices: Rectangle {
+                        y: index * Theme.row-height;
+                        width: recent-list.viewport-width;
+                        height: Theme.row-height;
+                        background: device.added ? Theme.wash-press
+                            : device.selected ? Theme.wash-selected
+                            : row-touch.has-hover ? Theme.wash-hover
+                            : transparent;
+                        Check {
+                            x: Theme.space-3;
+                            y: (parent.height - self.height) / 2;
+                            checked: device.added || device.selected;
+                            interactive: false;
                         }
-                        if index + 1 < root.selected-devices.length: SurfaceSeparator { x: 12px; y: parent.height - 1px; width: parent.width - 24px; height: 1px; outline-color: UiSurface.separator; }
+                        Body {
+                            x: Theme.space-3 + 26px; y: 5px;
+                            width: parent.width - self.x - 108px;
+                            height: 20px;
+                            text: device.name;
+                            font-weight: 500;
+                            color: device.added ? Theme.ink-subtle : Theme.ink;
+                            overflow: elide;
+                        }
+                        Text {
+                            x: Theme.space-3 + 26px; y: 23px;
+                            width: parent.width - self.x - 108px;
+                            height: 16px;
+                            text: device.endpoint == "" ? device.id : device.endpoint;
+                            color: device.added ? Theme.ink-subtle : Theme.ink-muted;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.text-caption;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Muted {
+                            x: parent.width - 104px;
+                            y: (parent.height - self.height) / 2;
+                            width: 92px;
+                            height: 16px;
+                            text: device.added ? GalleryStrings.texts[200]
+                                : device.online ? GalleryStrings.texts[166]
+                                : device.endpoint != "" ? GalleryStrings.texts[100]
+                                : GalleryStrings.texts[167];
+                            horizontal-alignment: right;
+                            overflow: elide;
+                        }
+                        if index + 1 < root.recent-devices.length: Divider { y: parent.height - 1px; width: parent.width; }
+                        row-touch := TouchArea {
+                            enabled: !device.added;
+                            mouse-cursor: pointer;
+                            clicked => { root.action("recent-select", device.id); }
+                        }
+                    }
+                }
+                if root.recent-devices.length == 0: Muted {
+                    width: parent.width;
+                    height: parent.height;
+                    text: GalleryStrings.texts[89];
+                    horizontal-alignment: center;
+                }
+            }
+            import-group := Field {
+                x: Theme.space-5;
+                y: parent.height - 128px;
+                width: parent.width - Theme.space-5 * 2;
+                height: Theme.field-height;
+                text: root.import-group;
+                placeholder: GalleryStrings.texts[195];
+            }
+            Muted {
+                x: Theme.space-5;
+                y: parent.height - 88px;
+                width: parent.width - Theme.space-5 * 2;
+                height: 16px;
+                text: root.notice;
+                color: Theme.danger;
+                overflow: elide;
+            }
+            Btn {
+                x: parent.width - Theme.space-5 - self.width;
+                y: parent.height - Theme.space-4 - self.height;
+                width: 108px;
+                text: GalleryStrings.texts[201];
+                enabled: root.recent-selected > 0;
+                clicked => { if root.import-recent(import-group.text) { root.importing = false; } }
+            }
+            BtnOutline {
+                x: parent.width - Theme.space-5 - 108px - Theme.space-2 - self.width;
+                y: parent.height - Theme.space-4 - self.height;
+                width: 76px;
+                text: GalleryStrings.texts[33];
+                clicked => { root.importing = false; }
+            }
+        }
+    }
+
+    // ---- confirm a batch action -------------------------------------------
+    if root.confirming: Rectangle {
+        z: 60;
+        Scrim { width: parent.width; height: parent.height; open: true; }
+        TouchArea {}
+        Floating {
+            level: 3;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(400px, parent.width - 48px);
+            height: confirmation-list.height + 152px;
+            TouchArea {}
+            Heading {
+                x: Theme.space-5; y: Theme.space-4;
+                width: parent.width - Theme.space-5 * 2 - 96px;
+                height: 24px;
+                text: root.action-code == "disconnect" ? GalleryStrings.texts[96] : root.action-name;
+                overflow: elide;
+            }
+            Muted {
+                x: parent.width - Theme.space-5 - 92px; y: Theme.space-4 + 4px;
+                width: 92px;
+                text: GalleryStrings.device-count(root.selected-count);
+                horizontal-alignment: right;
+            }
+            Divider {
+                x: Theme.space-5; y: 52px;
+                width: parent.width - Theme.space-5 * 2;
+            }
+            confirmation-list := Rectangle {
+                x: Theme.space-5; y: 64px;
+                width: parent.width - Theme.space-5 * 2;
+                height: clamp(root.selected-devices.length * Theme.row-height + 2px, 46px, 210px);
+                background: Theme.surface-sunken;
+                border-radius: Theme.radius-md;
+                clip: true;
+                confirmation-scroll := ScrollView {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    viewport-width: self.width - 12px;
+                    viewport-height: max(self.height, root.selected-devices.length * Theme.row-height);
+                    horizontal-scrollbar-policy: always-off;
+                    for device[index] in root.selected-devices: Rectangle {
+                        y: index * Theme.row-height;
+                        width: confirmation-scroll.viewport-width;
+                        height: Theme.row-height;
+                        Body {
+                            x: Theme.space-3; y: 5px;
+                            width: parent.width - Theme.space-3 - 100px;
+                            height: 20px;
+                            text: device.name;
+                            font-weight: 500;
+                            overflow: elide;
+                        }
+                        Text {
+                            x: Theme.space-3; y: 23px;
+                            width: parent.width - Theme.space-3 - 100px;
+                            height: 16px;
+                            text: device.endpoint == "" ? "ID  " + device.id : device.endpoint;
+                            color: Theme.ink-muted;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.text-caption;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        StatusChip {
+                            x: parent.width - self.width - Theme.space-3;
+                            y: (parent.height - self.height) / 2;
+                            text: device.connected ? GalleryStrings.texts[202] : GalleryStrings.texts[203];
+                            tone: device.connected ? Theme.success : Theme.ink-subtle;
+                        }
+                        if index + 1 < root.selected-devices.length: Divider { y: parent.height - 1px; width: parent.width; }
                     }
                 }
             }
-            GalleryButton { x: parent.width - 208px; y: parent.height - 46px; width: 72px; height: 28px; text: GalleryStrings.texts[33]; clicked => { root.confirming = false; } }
-            GalleryButton {
-                x: parent.width - 126px; y: parent.height - 46px; width: 108px; height: 28px; primary: true;
+            Btn {
+                x: parent.width - Theme.space-5 - self.width;
+                y: parent.height - Theme.space-4 - self.height;
+                width: 108px;
                 text: root.action-code == "disconnect" ? GalleryStrings.texts[204] : GalleryStrings.texts[205];
                 clicked => { root.confirming = false; root.action(root.action-code, ""); }
+            }
+            BtnOutline {
+                x: parent.width - Theme.space-5 - 108px - Theme.space-2 - self.width;
+                y: parent.height - Theme.space-4 - self.height;
+                width: 76px;
+                text: GalleryStrings.texts[33];
+                clicked => { root.confirming = false; }
             }
         }
     }

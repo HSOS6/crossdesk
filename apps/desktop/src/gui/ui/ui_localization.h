@@ -10,6 +10,7 @@
 #include <slint.h>
 
 #include <string>
+#include <type_traits>
 
 #include "../../privacy/privacy_screen_mode.h"
 #include "crossdesk_ui.h"
@@ -137,8 +138,6 @@ inline int ApplyMainWindowStrings(
   strings.set_connect(Text(localization::connect[language]));
   strings.set_settings(Text(localization::settings[language]));
   strings.set_about(Text(localization::about[language]));
-  strings.set_sponsorship_title(Text(localization::sponsorship_title[language]));
-  strings.set_sponsor_via_afdian(Text(localization::sponsor_via_afdian[language]));
   strings.set_ok(Text(localization::ok[language]));
   strings.set_bitrate_warning(Text(localization::Literal(
       "读取本地配置时，以下无效的起始码率已回落到默认值。", language)));
@@ -391,6 +390,105 @@ inline int ApplyStreamWindowStrings(
       Text(localization::transport_encryption_enabled[language]));
   strings.set_stats_encryption_disabled(
       Text(localization::transport_encryption_disabled[language]));
+  // Session-chrome strings added with the 2026-11 session window. The
+  // Chinese text in stream_window.slint is the key into the translation
+  // table; a key without a row keeps that default, so a missing translation
+  // never blanks a label. Only StreamWindow has this global.
+  if constexpr (std::is_same_v<Window, ui::StreamWindow>) {
+    auto& session = window->template global<ui::SessionStrings>();
+    if (!localization::Literal("控制中心", language).empty())
+      session.set_control_center(Text(localization::Literal("控制中心", language)));
+    if (!localization::Literal("显示器", language).empty())
+      session.set_display(Text(localization::Literal("显示器", language)));
+    if (!localization::Literal("切换显示器", language).empty())
+      session.set_other_displays(Text(localization::Literal("切换显示器", language)));
+    if (!localization::Literal("没有其他显示器", language).empty())
+      session.set_no_other_display(Text(localization::Literal("没有其他显示器", language)));
+    if (!localization::Literal("连接已加密", language).empty())
+      session.set_encrypted(Text(localization::Literal("连接已加密", language)));
+    if (!localization::Literal("连接未加密", language).empty())
+      session.set_not_encrypted(Text(localization::Literal("连接未加密", language)));
+    if (!localization::Literal("切换下一个屏幕", language).empty())
+      session.set_next_display(Text(localization::Literal("切换下一个屏幕", language)));
+    if (!localization::Literal("画质", language).empty())
+      session.set_quality(Text(localization::Literal("画质", language)));
+    if (!localization::Literal("窗口", language).empty())
+      session.set_window(Text(localization::Literal("窗口", language)));
+    if (!localization::Literal("声音", language).empty())
+      session.set_sound(Text(localization::Literal("声音", language)));
+    if (!localization::Literal("安全", language).empty())
+      session.set_security(Text(localization::Literal("安全", language)));
+    if (!localization::Literal("外设", language).empty())
+      session.set_peripherals(Text(localization::Literal("外设", language)));
+    if (!localization::Literal("工具", language).empty())
+      session.set_tools(Text(localization::Literal("工具", language)));
+    if (!localization::Literal("更多", language).empty())
+      session.set_more(Text(localization::Literal("更多", language)));
+    if (!localization::Literal("退出远控", language).empty())
+      session.set_exit_session(Text(localization::Literal("退出远控", language)));
+    if (!localization::Literal("被控端未提供可切换的分辨率", language).empty())
+      session.set_no_resolutions(Text(localization::Literal("被控端未提供可切换的分辨率", language)));
+    if (!localization::Literal("30 帧", language).empty())
+      session.set_fps_30(Text(localization::Literal("30 帧", language)));
+    if (!localization::Literal("60 帧", language).empty())
+      session.set_fps_60(Text(localization::Literal("60 帧", language)));
+    if (!localization::Literal("被控端不支持实时调整画质", language).empty())
+      session.set_quality_unsupported(Text(localization::Literal("被控端不支持实时调整画质", language)));
+    if (!localization::Literal("自适应", language).empty())
+      session.set_window_fit(Text(localization::Literal("自适应", language)));
+    if (!localization::Literal("实际大小 1:1", language).empty())
+      session.set_window_actual(Text(localization::Literal("实际大小 1:1", language)));
+    if (!localization::Literal("小窗模式", language).empty())
+      session.set_small_window(Text(localization::Literal("小窗模式", language)));
+    if (!localization::Literal("退出小窗模式", language).empty())
+      session.set_exit_small_window(Text(localization::Literal("退出小窗模式", language)));
+    if (!localization::Literal("小窗不透明度", language).empty())
+      session.set_small_window_opacity(Text(localization::Literal("小窗不透明度", language)));
+    if (!localization::Literal("音量", language).empty())
+      session.set_volume(Text(localization::Literal("音量", language)));
+    if (!localization::Literal("播放远端声音", language).empty())
+      session.set_play_remote_audio(Text(localization::Literal("播放远端声音", language)));
+    if (!localization::Literal("远程结束后，被控端自动锁屏", language).empty())
+      session.set_lock_on_disconnect(Text(localization::Literal("远程结束后，被控端自动锁屏", language)));
+    if (!localization::Literal("被控端静音运行", language).empty())
+      session.set_mute_host(Text(localization::Literal("被控端静音运行", language)));
+    if (!localization::Literal("开启后将被控端扬声器设为静音。", language).empty())
+      session.set_mute_host_detail(Text(localization::Literal("开启后将被控端扬声器设为静音。", language)));
+    if (!localization::Literal("远程结束后，恢复被控端声音设置", language).empty())
+      session.set_restore_host_audio(Text(localization::Literal("远程结束后，恢复被控端声音设置", language)));
+    if (!localization::Literal("被控端防窥模式", language).empty())
+      session.set_privacy_mode(Text(localization::Literal("被控端防窥模式", language)));
+    if (!localization::Literal("不启用", language).empty())
+      session.set_privacy_none(Text(localization::Literal("不启用", language)));
+    if (!localization::Literal("隐私屏", language).empty())
+      session.set_privacy_screen(Text(localization::Literal("隐私屏", language)));
+    if (!localization::Literal("发送 Ctrl+Alt+Del", language).empty())
+      session.set_send_cad(Text(localization::Literal("发送 Ctrl+Alt+Del", language)));
+    if (!localization::Literal("锁定被控端", language).empty())
+      session.set_lock_host(Text(localization::Literal("锁定被控端", language)));
+    if (!localization::Literal("控制鼠标键盘", language).empty())
+      session.set_control_input(Text(localization::Literal("控制鼠标键盘", language)));
+    if (!localization::Literal("文件传输", language).empty())
+      session.set_file_transfer(Text(localization::Literal("文件传输", language)));
+    if (!localization::Literal("启用观看模式", language).empty())
+      session.set_view_only(Text(localization::Literal("启用观看模式", language)));
+    if (!localization::Literal("重启被控端", language).empty())
+      session.set_reboot_host(Text(localization::Literal("重启被控端", language)));
+    if (!localization::Literal("关闭被控端", language).empty())
+      session.set_shutdown_host(Text(localization::Literal("关闭被控端", language)));
+    if (!localization::Literal("全屏状态隐藏悬浮球", language).empty())
+      session.set_hide_ball(Text(localization::Literal("全屏状态隐藏悬浮球", language)));
+    if (!localization::Literal("确定", language).empty())
+      session.set_confirm(Text(localization::Literal("确定", language)));
+    if (!localization::Literal("重启被控端？", language).empty())
+      session.set_confirm_reboot_title(Text(localization::Literal("重启被控端？", language)));
+    if (!localization::Literal("被控端将立即重启，当前远程会话会中断。", language).empty())
+      session.set_confirm_reboot_message(Text(localization::Literal("被控端将立即重启，当前远程会话会中断。", language)));
+    if (!localization::Literal("关闭被控端？", language).empty())
+      session.set_confirm_shutdown_title(Text(localization::Literal("关闭被控端？", language)));
+    if (!localization::Literal("被控端将立即关机，关机后无法再远程连接。", language).empty())
+      session.set_confirm_shutdown_message(Text(localization::Literal("被控端将立即关机，关机后无法再远程连接。", language)));
+  }
   return language;
 }
 

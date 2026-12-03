@@ -2036,7 +2036,7 @@ void HandleSecureInputHelperPipeClient(
     ULONG owner_pid = 0;
     std::shared_ptr<void> owner_process;
     if (GetNamedPipeClientProcessId(pipe, &owner_pid)) {
-      HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, owner_pid);
+      HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, owner_pid);
       if (process) owner_process = std::shared_ptr<void>(process,
           [](void* handle) { CloseHandle(handle); });
     }

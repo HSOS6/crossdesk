@@ -1,8 +1,14 @@
-import { SettingsDialog, SettingsButton } from "settings_controls.slint";
-import { WorkbenchStyle } from "workbench_controls.slint";
+// Trusted controllers. A scrim + level-3 dialog: the list is built from 44px
+// rows (name, monospace ID, fingerprint on demand), the add field sits at the
+// top with the single accent button, and the action row closes. Removing is a
+// quiet destructive link, never a fill.
 import { ScrollView } from "std-widgets.slint";
-import { FlatSurface, UiSurface } from "ui_surface.slint";
-import { UiRadius } from "ui_radius.slint";
+import {
+    DialogSurface, PrimaryButton, SecondaryButton, TextButton, Heading,
+    FieldLabel, HintText, IconButton, FontAwesomeIcons,
+} from "common.slint";
+import { Hairline } from "ui_surface.slint";
+import { Theme } from "ui_theme.slint";
 import { RoundedLineEdit } from "rounded_line_edit.slint";
 
 export struct TrustedDeviceEntry {
@@ -31,78 +37,180 @@ export global TrustStrings {
     in property <string> show-fingerprint: "View fingerprint";
     in property <string> hide-fingerprint: "Hide fingerprint";
     in property <string> close: "Close";
+    in property <string> dialog-hint: "Only the controllers listed here may connect to this computer.";
 }
 
+// The fingerprint is mono text in a sunken well: it is compared glyph by glyph,
+// so it never sits on the reading surface.
 component FingerprintBlock inherits Rectangle {
     in property <string> fingerprint;
-    background: #f0f4fa; border-radius: UiRadius.control;
-    height: content.preferred-height;
+    background: Theme.surface-sunken;
+    border-radius: Theme.radius-sm;
+    height: content.preferred-height + Theme.space-4;
     content := VerticalLayout {
-        width: parent.width; height: self.preferred-height;
-        padding: 10px;
-        Text { text: root.fingerprint; color: #465a76; font-size: 11px; wrap: word-wrap; }
+        width: parent.width;
+        height: self.preferred-height;
+        padding: Theme.space-2;
+        Text {
+            text: root.fingerprint;
+            color: Theme.ink-muted;
+            font-family: Theme.font-mono;
+            font-size: Theme.text-micro;
+            wrap: word-wrap;
+        }
     }
 }
 
-component DeviceRow inherits FlatSurface {
+// One row: 44px of name + ID, then an optional fingerprint well. The row itself
+// is not clickable; only its links are.
+component DeviceRow inherits VerticalLayout {
     in property <TrustedDeviceEntry> device;
     in property <string> action-text;
     in property <bool> confirming: false;
     private property <bool> fingerprint-open: false;
+    private property <bool> block-visible: root.confirming || root.fingerprint-open;
     callback action;
-    height: content.preferred-height;
-    background: white; outline-color: UiSurface.edge;
-    border-radius: UiRadius.control;
-    content := VerticalLayout {
-        width: parent.width; height: self.preferred-height;
-        padding: 12px; spacing: 8px;
-        padding-top: root.confirming ? 12px : 8px;
-        padding-bottom: root.confirming ? 12px : 8px;
-        HorizontalLayout {
-            spacing: 6px;
-            VerticalLayout {
-                spacing: 2px; horizontal-stretch: 1; min-width: 0px;
-                Text {
-                    text: root.device.display-name;
-                    font-size: root.confirming ? 13px : 12px; font-weight: root.confirming ? 600 : 500;
-                    color: WorkbenchStyle.text; overflow: elide;
-                }
-                Text {
-                    text: "ID: " + (root.device.device-id == "" ? "—" : root.device.device-id);
-                    font-size: 11px; color: WorkbenchStyle.muted; overflow: elide;
-                }
-            }
-            if !root.confirming: SettingsButton {
-                width: min(144px, self.label-width); height: 28px; quiet: true;
-                text-size: 11px;
+
+    spacing: Theme.space-2;
+    padding: 0px;
+    Rectangle {
+        height: Theme.row-height;
+        background: row-touch.has-hover ? Theme.wash-hover : transparent;
+        border-radius: Theme.radius-sm;
+        right-cluster := HorizontalLayout {
+            x: parent.width - self.preferred-width - Theme.space-2;
+            y: (parent.height - self.preferred-height) / 2;
+            spacing: Theme.space-3;
+            if !root.confirming: TextButton {
                 text: root.fingerprint-open ? TrustStrings.hide-fingerprint : TrustStrings.show-fingerprint;
+                text-size: Theme.text-caption;
                 clicked => { root.fingerprint-open = !root.fingerprint-open; }
             }
-            if !root.confirming: SettingsButton {
-                width: min(128px, max(64px, self.label-width)); height: 28px;
-                text-size: 11px;
-                quiet: true; text: root.action-text;
-                destructive: true;
+            if root.confirming: SecondaryButton {
+                width: 76px;
+                text: root.action-text;
+                accessible-role: button;
+                accessible-label: root.action-text + " " + root.device.display-name;
+                clicked => { root.action(); }
+            }
+            if !root.confirming: TextButton {
+                text: root.action-text;
+                danger: true;
+                accessible-role: button;
+                accessible-label: root.action-text + " " + root.device.display-name;
                 clicked => { root.action(); }
             }
         }
-        if root.confirming || root.fingerprint-open: FingerprintBlock {
-            fingerprint: root.device.fingerprint;
+        name-label := Text {
+            x: Theme.space-2;
+            y: 4px;
+            width: max(0px, right-cluster.x - self.x - Theme.space-2);
+            height: 20px;
+            text: root.device.display-name;
+            color: Theme.ink;
+            font-family: Theme.font;
+            font-size: Theme.text-body;
+            font-weight: Theme.text-label-weight;
+            overflow: elide;
+            vertical-alignment: center;
         }
-        if root.confirming: HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: TrustStrings.confirm; font-size: 11px;
-                color: WorkbenchStyle.muted; wrap: word-wrap;
-                horizontal-stretch: 1; min-width: 0px; vertical-alignment: center;
-            }
-            SettingsButton {
-                width: min(parent.width * 0.6, max(112px, self.label-width)); height: 30px;
-                primary: true; text: root.action-text;
-                clicked => { root.action(); }
-            }
+        id-label := Text {
+            x: Theme.space-2;
+            y: 23px;
+            width: self.preferred-width;
+            height: 20px;
+            text: root.device.device-id == "" ? "—" : root.device.device-id;
+            color: Theme.ink-muted;
+            font-family: Theme.font-mono;
+            font-size: Theme.text-body;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        HintText {
+            x: id-label.x + id-label.width + Theme.space-1;
+            y: 23px;
+            width: max(0px, right-cluster.x - self.x - Theme.space-2);
+            height: 16px;
+            text: root.confirming ? TrustStrings.confirm : "· " + root.device.remote-id;
+            overflow: elide;
+        }
+        row-touch := TouchArea { }
+    }
+    if root.block-visible: FingerprintBlock {
+        fingerprint: root.device.fingerprint;
+    }
+}
+
+// The dialog frame: 24px inset, 20px title, one caption, hairline + action row.
+// Its only motion is opacity: in on 250ms, out on 200ms.
+component DeviceDialogShell inherits DialogSurface {
+    in property <string> title;
+    in property <string> caption;
+    in property <string> close-label;
+    out property <length> inset: Theme.space-5;
+    out property <length> content-top: root.inset + 28px + Theme.space-1 + 18px + Theme.space-3;
+    out property <length> action-y: root.height - root.inset - Theme.control-height;
+    out property <length> divider-y: root.action-y - Theme.space-3 - 1px;
+    out property <length> content-bottom: root.divider-y - Theme.space-3;
+    callback close;
+
+    title-label := Text {
+        x: root.inset;
+        y: root.inset;
+        width: min(self.preferred-width, parent.width - 2 * root.inset - 48px);
+        height: 28px;
+        text: root.title;
+        color: Theme.ink;
+        font-family: Theme.font;
+        font-size: Theme.text-title;
+        font-weight: Theme.text-title-weight;
+        letter-spacing: Theme.text-title-tracking;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    IconButton {
+        x: parent.width - root.inset - 28px;
+        y: root.inset;
+        width: 28px;
+        height: 28px;
+        icon: FontAwesomeIcons.xmark;
+        icon-size: Theme.icon-sm;
+        icon-color: Theme.ink-muted;
+        tooltip: root.close-label;
+        accessible-role: button;
+        accessible-label: root.close-label;
+        accessible-action-default => { root.close(); }
+        clicked => { root.close(); }
+    }
+    HintText {
+        x: root.inset;
+        y: root.inset + 28px + Theme.space-1;
+        width: parent.width - 2 * root.inset;
+        height: 20px;
+        text: root.caption;
+        overflow: elide;
+    }
+    footer := Rectangle {
+        x: 0px;
+        y: root.divider-y;
+        width: 100%;
+        height: 1px;
+        background: Theme.hairline;
+        accessible-role: none;
+    }
+    action-row := HorizontalLayout {
+        x: root.inset;
+        y: root.action-y;
+        width: parent.width - 2 * root.inset;
+        height: Theme.control-height;
+        alignment: end;
+        spacing: Theme.space-2;
+        SecondaryButton {
+            text: root.close-label;
+            clicked => { root.close(); }
         }
     }
+    @children
 }
 
 export component TrustedDevicesDialog inherits Rectangle {
@@ -117,143 +225,199 @@ export component TrustedDevicesDialog inherits Rectangle {
     private property <bool> local-fingerprint-open: false;
     callback close;
     callback action(string, string, string);
-    background: #15223835;
+
+    // Scrim fades with the dialog: one opacity, in on 250ms, out on 200ms.
+    private property <bool> revealed: false;
+    private property <bool> closing: false;
+    background: Theme.scrim;
+    opacity: root.revealed ? 1 : 0;
+    animate opacity {
+        duration: root.revealed ? Theme.motion-panel : Theme.motion-move;
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    reveal-timer := Timer {
+        interval: 16ms;
+        running: !root.revealed && !root.closing;
+        triggered => { root.revealed = true; }
+    }
+    close-timer := Timer {
+        interval: Theme.motion-move;
+        running: root.closing;
+        triggered => { root.close(); }
+    }
+    public function begin-close() {
+        root.closing = true;
+        root.revealed = false;
+    }
     TouchArea { }
     forward-focus: focus;
     focus := FocusScope {
         key-pressed(event) => {
-            if event.text == Key.Escape { root.close(); return accept; }
+            if event.text == Key.Escape { root.begin-close(); return accept; }
             return reject;
         }
     }
-    dialog := SettingsDialog {
-        // Reserve the full 14px Fluent scrollbar plus an 8px content gap.
-        private property <length> scrollbar-gutter: 22px;
-        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        width: min(540px, parent.width - 32px);
-        height: min(400px, parent.height - 32px);
-        min-width: 0px; max-width: parent.width - 32px;
-        min-height: 0px; max-height: parent.height - 32px;
-        title: TrustStrings.title; close-label: TrustStrings.close;
-        close => { root.close(); }
+
+    dialog := DeviceDialogShell {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(540px, parent.width - 2 * Theme.space-4);
+        height: min(560px, parent.height - 2 * Theme.space-4);
+        min-width: 0px;
+        min-height: 0px;
+        title: TrustStrings.title;
+        caption: TrustStrings.dialog-hint;
+        close-label: TrustStrings.close;
+        close => { root.begin-close(); }
+
         ScrollView {
-            x: 24px; y: 64px;
-            // Extend into the right margin to preserve the existing card width.
-            width: parent.width - 56px + dialog.scrollbar-gutter;
-            height: parent.height - 84px;
-            horizontal-scrollbar-policy: always-off;
-            vertical-scrollbar-policy: as-needed;
+            x: dialog.inset;
+            y: dialog.content-top;
+            width: parent.width - 2 * dialog.inset + 22px;
+            height: max(0px, dialog.content-bottom - dialog.content-top);
             viewport-width: self.visible-width;
             viewport-height: content.preferred-height;
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: as-needed;
             content := VerticalLayout {
-                x: 0px; y: 0px;
-                width: max(0px, parent.visible-width - dialog.scrollbar-gutter); height: self.preferred-height;
-                spacing: 16px; padding: 0px; alignment: start;
-                FlatSurface {
-                    background: #f1f6ff; outline-color: #d7e3f7; border-radius: UiRadius.surface;
-                    height: add-content.preferred-height;
-                    add-content := VerticalLayout {
-                        width: parent.width; height: self.preferred-height; padding: 14px; spacing: 10px;
-                        Text {
-                            text: TrustStrings.import-title; font-size: 14px; font-weight: 600;
-                            color: WorkbenchStyle.text; min-width: 0px; wrap: word-wrap;
+                width: parent.width;
+                height: self.preferred-height;
+                padding: 0px;
+                padding-right: 22px;
+                spacing: Theme.space-4;
+                alignment: start;
+
+                // ---- add a controller -------------------------------------
+                add-content := VerticalLayout {
+                    padding: 0px;
+                    spacing: Theme.space-2;
+                    FieldLabel {
+                        text: TrustStrings.import-title;
+                        height: 20px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        height: Theme.field-height;
+                        spacing: Theme.space-2;
+                        RoundedLineEdit {
+                            horizontal-stretch: 1;
+                            height: Theme.field-height;
+                            text <=> root.pairing-input;
+                            placeholder-text: TrustStrings.placeholder;
+                            font-size: Theme.text-body;
+                            surrounding-background: Theme.surface-raised;
+                            normal-outline-color: Theme.border-strong;
+                            edited => { root.action("edit", "", ""); }
+                            accepted => { root.action("import", "", ""); }
                         }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            RoundedLineEdit {
-                                horizontal-stretch: 1; height: 32px; text <=> root.pairing-input;
-                                placeholder-text: TrustStrings.placeholder; surrounding-background: #f1f6ff;
-                                edited => { root.action("edit", "", ""); }
-                                accepted => { root.action("import", "", ""); }
-                            }
-                            SettingsButton {
-                                width: max(64px, self.label-width); height: 32px; primary: true;
-                                text: TrustStrings.add; enabled: root.pairing-input != "" && root.local-fingerprint != "";
-                                clicked => { root.action("import", "", ""); }
-                            }
-                        }
-                        if root.error != "": Text {
-                            text: root.error; color: #b33c39; font-size: 11px; wrap: word-wrap;
-                        }
-                        if root.notice != "": Text {
-                            text: root.notice; color: #28734a; font-size: 11px; wrap: word-wrap;
+                        PrimaryButton {
+                            width: 76px;
+                            text: TrustStrings.add;
+                            enabled: root.pairing-input != "" && root.local-fingerprint != "";
+                            clicked => { root.action("import", "", ""); }
                         }
                     }
+                    if root.error != "": HintText {
+                        text: root.error;
+                        color: Theme.danger;
+                        wrap: word-wrap;
+                    }
+                    if root.notice != "": HintText {
+                        text: root.notice;
+                        color: Theme.success;
+                        wrap: word-wrap;
+                    }
                 }
+
+                Hairline { }
+
+                // ---- paired controllers -----------------------------------
                 VerticalLayout {
-                    spacing: 6px;
-                    Rectangle {
-                        // Align mixed font sizes by their baselines rather than their top edges.
-                        private property <length> baseline: max(saved-title.font-metrics.ascent, saved-count.font-metrics.ascent);
-                        height: max(saved-title.y + saved-title.preferred-height, saved-count.y + saved-count.preferred-height);
-                        saved-title := Text {
-                            x: 0px; width: self.preferred-width; height: self.preferred-height;
-                            y: parent.baseline - self.font-metrics.ascent;
-                            text: TrustStrings.saved; font-size: 13px; font-weight: 600; color: WorkbenchStyle.text;
+                    padding: 0px;
+                    spacing: Theme.space-2;
+                    saved-row := Rectangle {
+                        height: 24px;
+                        saved-title := Heading {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width - 48px;
+                            height: parent.height;
+                            text: TrustStrings.saved;
+                            vertical-alignment: center;
                         }
-                        saved-count := Text {
-                            x: saved-title.preferred-width + 6px;
-                            width: self.preferred-width; height: self.preferred-height;
-                            y: parent.baseline - self.font-metrics.ascent;
-                            text: "" + root.devices.length; font-size: 12px; color: WorkbenchStyle.muted;
-                        }
-                    }
-                    if root.devices.length == 0: FlatSurface {
-                        height: 48px; background: white;
-                        outline-color: UiSurface.edge; border-radius: UiRadius.control;
-                        Text {
-                            x: 14px; width: parent.width - 28px; height: parent.height;
-                            text: TrustStrings.empty; font-size: 12px; color: WorkbenchStyle.muted;
-                            horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+                        saved-count := HintText {
+                            x: saved-title.width + Theme.space-2;
+                            y: 0px;
+                            width: self.preferred-width;
+                            height: parent.height;
+                            text: "" + root.devices.length;
                         }
                     }
-                    for device in root.devices: DeviceRow {
-                        device: device; action-text: TrustStrings.remove;
-                        action => { root.action("remove", device.remote-id, device.public-key); }
+                    if root.devices.length == 0: HintText {
+                        text: TrustStrings.empty;
+                        wrap: word-wrap;
+                    }
+                    for device in root.devices: VerticalLayout {
+                        padding: 0px;
+                        spacing: 0px;
+                        DeviceRow {
+                            device: device;
+                            action-text: TrustStrings.remove;
+                            action => { root.action("remove", device.remote-id, device.public-key); }
+                        }
+                        Hairline { }
                     }
                 }
+
+                // ---- candidates on the wire -------------------------------
                 if root.candidates.length > 0: VerticalLayout {
-                    spacing: 8px;
-                    Text { text: TrustStrings.candidates; font-size: 13px; font-weight: 600; color: WorkbenchStyle.text; wrap: word-wrap; }
-                    for device in root.candidates: DeviceRow {
-                        device: device; confirming: true; action-text: TrustStrings.trust;
-                        action => { root.action("add", device.remote-id, device.public-key); }
+                    padding: 0px;
+                    spacing: Theme.space-2;
+                    Heading { text: TrustStrings.candidates; }
+                    for device in root.candidates: VerticalLayout {
+                        padding: 0px;
+                        spacing: 0px;
+                        DeviceRow {
+                            device: device;
+                            confirming: true;
+                            action-text: TrustStrings.trust;
+                            action => { root.action("add", device.remote-id, device.public-key); }
+                        }
+                        Hairline { }
                     }
                 }
-                FlatSurface {
-                    height: sharing-content.preferred-height; background: white;
-                    outline-color: UiSurface.edge; border-radius: UiRadius.control;
+
+                // ---- this device's pairing info ---------------------------
+                VerticalLayout {
+                    padding: 0px;
+                    spacing: Theme.space-2;
+                    Heading { text: TrustStrings.sharing; }
                     sharing-content := VerticalLayout {
-                        width: parent.width; height: self.preferred-height; padding: 14px; spacing: 8px;
+                        padding: 0px;
+                        spacing: Theme.space-2;
                         HorizontalLayout {
-                            spacing: 12px;
-                            Text {
-                                horizontal-stretch: 1; min-width: 0px;
-                                text: TrustStrings.sharing; font-size: 13px; font-weight: 600;
-                                color: WorkbenchStyle.text; wrap: word-wrap; vertical-alignment: center;
-                            }
-                            SettingsButton {
-                                width: min(160px, self.label-width); height: 30px; text: TrustStrings.copy;
-                                enabled: root.local-fingerprint != ""; clicked => { root.action("copy", "", ""); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            SettingsButton {
-                                width: self.label-width; height: 22px; quiet: true; align-left: true;
+                            height: Theme.control-height;
+                            spacing: Theme.space-3;
+                            TextButton {
                                 text: root.local-fingerprint-open ? TrustStrings.hide-fingerprint : TrustStrings.show-fingerprint;
                                 enabled: root.local-fingerprint != "";
                                 clicked => { root.local-fingerprint-open = !root.local-fingerprint-open; }
                             }
-                            Text {
-                                text: root.copy-error != "" ? root.copy-error : root.copy-notice;
-                                color: root.copy-error != "" ? #b33c39 : #28734a; font-size: 11px;
-                                horizontal-stretch: 1; min-width: 0px; wrap: word-wrap;
-                                horizontal-alignment: right; vertical-alignment: center;
+                            Rectangle { horizontal-stretch: 1; }
+                            SecondaryButton {
+                                width: 132px;
+                                text: TrustStrings.copy;
+                                enabled: root.local-fingerprint != "";
+                                clicked => { root.action("copy", "", ""); }
                             }
                         }
                         if root.local-fingerprint-open: FingerprintBlock {
                             fingerprint: root.local-fingerprint;
+                        }
+                        if root.copy-error != "" || root.copy-notice != "": HintText {
+                            text: root.copy-error != "" ? root.copy-error : root.copy-notice;
+                            color: root.copy-error != "" ? Theme.danger : Theme.success;
+                            wrap: word-wrap;
                         }
                     }
                 }

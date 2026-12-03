@@ -1,6 +1,7 @@
 import { FlatSurface, UiSurface } from "ui_surface.slint";
 import { LineEdit } from "std-widgets.slint";
 import { UiRadius } from "ui_radius.slint";
+import { Theme } from "ui_theme.slint";
 import { ControlStyle } from "common.slint";
 
 // Retain the standard editor's selection, clipboard, clear button and input
@@ -13,12 +14,12 @@ export component RoundedLineEdit inherits Rectangle {
     in property <length> font-size: 12px;
     in property <color> normal-outline-color: UiSurface.edge;
     in property <float> tint-opacity: 1;
-    in property <brush> surrounding-background: white;
+    in property <brush> surrounding-background: Theme.canvas;
     callback accepted();
     callback edited();
     height: 30px;
     border-radius: UiRadius.control;
-    background: white;
+    background: Theme.surface-sunken;
     clip: true;
     forward-focus: editor;
 

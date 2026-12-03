@@ -74,7 +74,7 @@ final class AnnouncementView extends ScrollView {
             header.addView(readAll,new LinearLayout.LayoutParams(0,-2,1));
         }
         content.addView(header,ui.size(-1,-2));
-        LinearLayout card=ui.column();ui.card(card,12);content.addView(card);
+        LinearLayout card=ui.column();ui.card(card,MobileUi.RADIUS_CARD);content.addView(card);
         for(AnnouncementInbox.Item item:inbox.items){
             if(card.getChildCount()>0)ui.divider(card);
             card.addView(itemRow(item),ui.size(-1,-2));
@@ -90,7 +90,7 @@ final class AnnouncementView extends ScrollView {
         }
     }
     private View itemRow(AnnouncementInbox.Item item){
-        LinearLayout row=ui.row();row.setBackgroundColor(Color.WHITE);row.setPadding(ui.dp(16),ui.dp(16),ui.dp(12),ui.dp(16));
+        LinearLayout row=ui.row();row.setBackgroundColor(CARD);row.setPadding(ui.dp(16),ui.dp(16),ui.dp(12),ui.dp(16));
         LinearLayout words=ui.column();
         LinearLayout top=ui.row();top.setGravity(Gravity.TOP);
         View dot=new View(getContext());dot.setBackground(ui.background(item.read?Color.TRANSPARENT:BLUE,4));
@@ -98,7 +98,7 @@ final class AnnouncementView extends ScrollView {
         TextView title=ui.text(item.title,16,!item.read);title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(title,ui.size(-1,-2));ui.gap(words,7);TextView date=ui.text(date(item),12,false);date.setTextColor(SECONDARY);words.addView(date);
         top.addView(words,new LinearLayout.LayoutParams(0,-2,1));row.addView(top,new LinearLayout.LayoutParams(0,-2,1));
-        TextView chevron=ui.text("›",23,false);chevron.setTextColor(0xFFB7B7BD);chevron.setPadding(ui.dp(10),0,0,0);row.addView(chevron);
+        TextView chevron=ui.text("›",23,false);chevron.setTextColor(TERTIARY);chevron.setPadding(ui.dp(10),0,0,0);row.addView(chevron);
         row.setContentDescription(item.title+"，"+date(item)+"，"+(item.read?L10n.tr("已读"):L10n.tr("未读")));row.setFocusable(true);
         row.setOnClickListener(v->open.accept(item));row.setOnLongClickListener(v->{confirmDelete(item);return true;});
         return new SwipeRow(row,()->confirmDelete(item));
@@ -161,7 +161,7 @@ final class AnnouncementView extends ScrollView {
         private boolean dragging;
         SwipeRow(View front,Runnable delete){
             super(ui.context);this.front=front;setClipChildren(true);
-            remove=ui.action(L10n.tr("删除"),Color.WHITE,delete);remove.setBackgroundColor(RED);
+            remove=ui.action(L10n.tr("删除"),INVERSE,delete);remove.setBackgroundColor(RED);
             remove.setVisibility(INVISIBLE);
             remove.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);remove.setFocusable(false);
             addView(remove,new FrameLayout.LayoutParams(ui.dp(76),-1,Gravity.END));addView(front,new FrameLayout.LayoutParams(-1,-2));

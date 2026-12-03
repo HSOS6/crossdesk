@@ -29,6 +29,12 @@ class ScreenCapturerWgc : public ScreenCapturer,
   int Start(bool show_cursor) override;
   int Stop() override;
   int SetCursorCapture(bool enabled);
+  bool SetFrameRate(int fps) override {
+    if (fps < 1 || fps > 60) return false;
+    fps_ = fps;
+    return true;
+  }
+  bool SupportsFrameRate(int fps) const override { return fps <= 60; }
 
   int Pause(int monitor_index) override;
   int Resume(int monitor_index) override;

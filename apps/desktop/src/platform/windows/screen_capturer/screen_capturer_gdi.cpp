@@ -146,7 +146,7 @@ void ScreenCapturerGdi::EnumerateDisplays() {
 }
 
 int ScreenCapturerGdi::Init(const int fps, cb_desktop_data cb) {
-  fps_ = fps;
+  fps_ = fps > 0 ? fps : 60;
   callback_ = cb;
   if (!callback_) {
     LOG_ERROR("GDI: callback is null");

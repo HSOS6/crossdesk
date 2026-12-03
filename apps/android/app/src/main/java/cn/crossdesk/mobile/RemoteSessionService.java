@@ -81,7 +81,7 @@ public final class RemoteSessionService extends Service {
         PendingIntent stop = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_remote_session)
                 .setContentTitle(L10n.tr("CrossDesk 远程连接"))
-                .setContentText(owned.background ? L10n.tr("后台保持连接，点按返回远程桌面") : L10n.tr("已启用后台保活，切换应用可继续保持连接"))
+                .setContentText(owned.session.toolOnly ? "远程终端保持连接，点按返回终端" : owned.background ? L10n.tr("后台保持连接，点按返回远程桌面") : L10n.tr("已启用后台保活，切换应用可继续保持连接"))
                 .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
                 .setCategory(Notification.CATEGORY_SERVICE).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .addAction(new Notification.Action.Builder(null, L10n.tr("返回"), open).build())

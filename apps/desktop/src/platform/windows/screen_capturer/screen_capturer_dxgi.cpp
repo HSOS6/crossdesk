@@ -71,7 +71,7 @@ ScreenCapturerDxgi::~ScreenCapturerDxgi() {
 }
 
 int ScreenCapturerDxgi::Init(const int fps, cb_desktop_data cb) {
-  fps_ = fps;
+  fps_ = fps > 0 ? fps : 60;
   callback_ = cb;
   if (!callback_) {
     LOG_ERROR("DXGI: callback is null");
@@ -480,6 +480,22 @@ HRESULT ScreenCapturerDxgi::ConvertFrame(ID3D11Texture2D* staging, int frame_mon
 
   d3d_context_->Unmap(staging, 0);
   return converted == 0 ? S_OK : E_FAIL;
+}
+
+bool ScreenCapturerDxgi::SupportsFrameRate(int fps) const {
+  if (fps < 1 || fps > 144) return false;
+  std::lock_guard lock(switch_mutex_);
+  const int index = monitor_index_.load(std::memory_order_relaxed);
+  if (index < 0 || index >= static_cast<int>(outputs_.size())) return false;
+  DXGI_OUTPUT_DESC output{};
+  if (FAILED(outputs_[index]->GetDesc(&output)) || !output.AttachedToDesktop)
+    return false;
+  DEVMODEW mode{};
+  mode.dmSize = sizeof(mode);
+  if (!EnumDisplaySettingsW(output.DeviceName, ENUM_CURRENT_SETTINGS, &mode) ||
+      mode.dmDisplayFrequency == 0)
+    return false;
+  return static_cast<int>(mode.dmDisplayFrequency) >= fps;
 }
 
 void ScreenCapturerDxgi::CaptureLoop() {

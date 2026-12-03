@@ -13,6 +13,8 @@
 
 namespace crossdesk {
 
+// Supported target encoder rates. Host capability negotiation determines if
+// values above 60 may be requested; this table only validates the wire value.
 inline constexpr std::array<int, 4> kVideoFrameRates{30, 60, 120, 144};
 
 inline bool IsVideoFrameRate(int64_t fps) {

@@ -1,0 +1,722 @@
+// Shared building blocks of the 2026-11 shell.
+//
+// Every window (main, remote session, tools) draws its chrome, menus, dialogs
+// and list rows from here, so spacing and states cannot drift between them.
+// Geometry follows the reference measurements in deploy/uu/PLAN.md; colours and
+// type come from ui_theme.slint; icons come from uu_icons.slint.
+import { Theme } from "ui_theme.slint";
+import { Ico } from "uu_icons.slint";
+import { Btn, BtnOutline, Floating } from "primitives.slint";
+
+// A tinted 20px vector icon. Multi-colour marks use Image directly.
+export component Icon inherits Image {
+    in property <color> tint: Theme.ink;
+    in property <length> size: 20px;
+    width: root.size;
+    height: root.size;
+    colorize: root.tint;
+    image-fit: contain;
+    accessible-role: none;
+}
+
+// Hover label for icon-only controls.
+export component Tip inherits Rectangle {
+    in property <string> text;
+    width: tip-text.preferred-width + 16px;
+    height: 26px;
+    border-radius: Theme.radius-sm;
+    background: Theme.dark ? #f2f2f2 : #2b2e33;
+    drop-shadow-color: Theme.shadow-2-color;
+    drop-shadow-blur: Theme.shadow-2-blur;
+    drop-shadow-offset-y: Theme.shadow-2-offset;
+    tip-text := Text {
+        width: parent.width; height: parent.height;
+        text: root.text;
+        color: Theme.dark ? #111111 : #ffffff;
+        font-family: Theme.font; font-size: Theme.t-small;
+        horizontal-alignment: center; vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// Square icon action: 32px target, wash on hover, optional tooltip.
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tooltip;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <length> icon-size: 20px;
+    in property <color> tint: Theme.ink;
+    in property <color> hover-fill: Theme.wash-hover;
+    in property <color> press-fill: Theme.wash-press;
+    // 0 centres the tooltip, 1 keeps it inside the right edge, -1 the left.
+    in property <int> tip-align: 0;
+    in property <bool> tip-above: false;
+    out property <bool> has-hover: touch.has-hover;
+    callback clicked;
+    width: 32px;
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: !root.enabled ? transparent
+        : root.danger && (touch.has-hover || touch.pressed) ? Theme.danger
+        : touch.pressed ? root.press-fill
+        : touch.has-hover || root.active ? root.hover-fill : transparent;
+    accessible-role: button;
+    accessible-label: root.tooltip;
+    accessible-action-default => { touch.clicked(); }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.icon;
+        size: root.icon-size;
+        tint: !root.enabled ? Theme.ink-subtle
+            : root.danger && (touch.has-hover || touch.pressed) ? Theme.on-accent : root.tint;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    if touch.has-hover && !touch.pressed && root.tooltip != "": Tip {
+        x: root.tip-align == 0 ? (root.width - self.width) / 2
+            : root.tip-align > 0 ? root.width - self.width : 0px;
+        y: root.tip-above ? -self.height - 6px : root.height + 6px;
+        z: 60;
+        text: root.tooltip;
+    }
+}
+
+// The platform tile in front of a device name.
+export component DeviceTile inherits Rectangle {
+    in property <string> platform: "windows";
+    in property <bool> online: true;
+    in property <length> size: 20px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size * 0.22;
+    background: root.online ? Theme.tile : Theme.tile-off;
+    private property <length> pane: root.size * 0.24;
+    private property <length> gap: root.size * 0.07;
+    private property <length> origin: (root.size - 2 * self.pane - self.gap) / 2;
+    if root.platform != "android": Rectangle {
+        x: root.origin; y: root.origin;
+        width: root.pane; height: root.pane; background: #ffffff;
+    }
+    if root.platform != "android": Rectangle {
+        x: root.origin + root.pane + root.gap; y: root.origin;
+        width: root.pane; height: root.pane; background: #ffffff;
+    }
+    if root.platform != "android": Rectangle {
+        x: root.origin; y: root.origin + root.pane + root.gap;
+        width: root.pane; height: root.pane; background: #ffffff;
+    }
+    if root.platform != "android": Rectangle {
+        x: root.origin + root.pane + root.gap; y: root.origin + root.pane + root.gap;
+        width: root.pane; height: root.pane; background: #ffffff;
+    }
+    if root.platform == "android": Icon {
+        x: root.size * 0.14; y: root.size * 0.14;
+        size: root.size * 0.72;
+        source: Ico.android;
+        tint: #ffffff;
+    }
+}
+
+// Presence pill beside a device title.
+export component PresencePill inherits Rectangle {
+    in property <bool> online: false;
+    in property <string> online-text: "在线";
+    in property <string> offline-text: "离线";
+    height: 22px;
+    width: (root.online ? 24px : 14px) + pill-text.preferred-width + 10px;
+    border-radius: 11px;
+    background: root.online ? Theme.pill-online : Theme.pill-offline;
+    if root.online: Rectangle {
+        x: 9px; y: (parent.height - 7px) / 2;
+        width: 7px; height: 7px; border-radius: 3.5px;
+        background: Theme.pill-dot;
+    }
+    pill-text := Text {
+        x: root.online ? 20px : 10px;
+        height: parent.height;
+        text: root.online ? root.online-text : root.offline-text;
+        color: root.online ? Theme.ink-inverse : Theme.ink-muted;
+        font-family: Theme.font; font-size: Theme.t-small;
+        vertical-alignment: center;
+    }
+}
+
+// Small accent tag ("本机").
+export component Tag inherits Rectangle {
+    in property <string> text;
+    height: 18px;
+    width: tag-text.preferred-width + 8px;
+    border-radius: 2px;
+    background: Theme.accent-soft;
+    tag-text := Text {
+        width: parent.width; height: parent.height;
+        text: root.text;
+        color: Theme.accent;
+        font-family: Theme.font; font-size: 11px;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+// Inline text action.
+export component TextLink inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <length> text-size: Theme.t-small;
+    in property <color> tone: Theme.accent;
+    callback clicked;
+    width: link-text.preferred-width;
+    height: 20px;
+    link-text := Text {
+        height: parent.height;
+        text: root.text;
+        color: !root.enabled ? Theme.ink-subtle : touch.has-hover ? Theme.accent-hover : root.tone;
+        font-family: Theme.font; font-size: root.text-size;
+        vertical-alignment: center;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Icon + word action without a plate ("应用管理", "清除记录").
+export component QuietAction inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 18px + quiet-text.preferred-width;
+    height: 24px;
+    Icon {
+        x: 0px; y: (parent.height - self.height) / 2;
+        size: 14px;
+        source: root.icon;
+        tint: !root.enabled ? Theme.ink-subtle : touch.has-hover ? Theme.accent : Theme.ink;
+    }
+    quiet-text := Text {
+        x: 18px; height: parent.height;
+        text: root.text;
+        color: !root.enabled ? Theme.ink-subtle : touch.has-hover ? Theme.accent : Theme.ink;
+        font-family: Theme.font; font-size: Theme.t-small;
+        vertical-alignment: center;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// White card with a hairline edge: the list row / settings group surface.
+export component Plate inherits Rectangle {
+    in property <bool> tinted: false;
+    in property <bool> hoverable: false;
+    in property <bool> hovered: false;
+    background: root.tinted ? (root.hovered ? Theme.wash-hover : Theme.surface-sunken)
+        : root.hoverable && root.hovered ? Theme.surface : Theme.surface-raised;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-sm;
+    @children
+}
+
+// ---------------------------------------------------------------- menus
+
+export component MenuPlate inherits Rectangle {
+    background: Theme.menu;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-xl;
+    drop-shadow-color: Theme.shadow-3-color;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 6px;
+    // Swallow clicks and wheel input on the padding between rows.
+    TouchArea { scroll-event(event) => { accept } }
+    @children
+}
+
+export component MenuSeparator inherits Rectangle {
+    height: 9px;
+    background: transparent;
+    Rectangle {
+        x: 0px; y: 4px; width: parent.width; height: 1px;
+        background: Theme.border;
+    }
+}
+
+// One menu row: [icon] label [detail] [shortcut] [›]. `mark` reserves the
+// leading column for a bullet (1) or a check (2) instead of an icon.
+export component MenuItem inherits Rectangle {
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <string> label;
+    in property <string> detail;
+    in property <string> shortcut;
+    in property <bool> submenu: false;
+    in property <bool> open: false;
+    in property <int> mark: 0;
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    in property <bool> leading: true;
+    out property <bool> has-hover: touch.has-hover;
+    callback clicked;
+    callback hovered;
+    height: root.detail == "" ? 32px : 50px;
+    background: transparent;
+    private property <color> ink: !root.enabled ? Theme.ink-subtle : root.danger ? Theme.danger : Theme.ink;
+    private property <length> text-x: root.leading ? 40px : 14px;
+    Rectangle {
+        x: 4px; y: 1px;
+        width: parent.width - 8px; height: parent.height - 2px;
+        border-radius: Theme.radius-sm;
+        background: root.enabled && (touch.has-hover || root.open) ? Theme.menu-hover : transparent;
+    }
+    if root.has-icon && root.mark == 0: Icon {
+        x: 14px; y: (root.detail == "" ? parent.height : 32px) / 2 - 9px;
+        size: 18px;
+        source: root.icon;
+        tint: root.ink;
+    }
+    if root.mark == 1 && root.checked: Rectangle {
+        x: 20px; y: 13px; width: 6px; height: 6px; border-radius: 3px;
+        background: root.ink;
+    }
+    if root.mark == 2 && root.checked: Icon {
+        x: 15px; y: 8px;
+        size: 16px;
+        source: Ico.check;
+        tint: root.ink;
+    }
+    Text {
+        x: root.text-x; y: 0px;
+        width: max(1px, parent.width - root.text-x - (root.submenu ? 28px : 12px)
+            - (root.shortcut == "" ? 0px : shortcut-text.preferred-width + 12px));
+        height: 32px;
+        text: root.label;
+        color: root.ink;
+        font-family: Theme.font; font-size: Theme.t-body;
+        vertical-alignment: center; overflow: elide;
+    }
+    if root.detail != "": Text {
+        x: root.text-x; y: 27px;
+        width: max(1px, parent.width - root.text-x - 12px); height: 18px;
+        text: root.detail;
+        color: Theme.ink-subtle;
+        font-family: Theme.font; font-size: 11.5px;
+        vertical-alignment: center; overflow: elide;
+    }
+    shortcut-text := Text {
+        x: parent.width - self.preferred-width - (root.submenu ? 28px : 14px);
+        width: self.preferred-width; height: 32px;
+        text: root.shortcut;
+        color: Theme.ink-subtle;
+        font-family: Theme.font; font-size: Theme.t-small;
+        vertical-alignment: center;
+    }
+    if root.submenu: Icon {
+        x: parent.width - 24px; y: 10px;
+        size: 12px;
+        source: Ico.chevron-right;
+        tint: Theme.ink-muted;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        scroll-event(event) => { accept }
+        changed has-hover => { if self.has-hover { root.hovered(); } }
+        clicked => { root.clicked(); }
+    }
+    // Disabled rows stay hit-testable so a click never falls through.
+    if !root.enabled: TouchArea { scroll-event(event) => { accept } }
+}
+
+// A slider row inside a menu (volume, opacity).
+export component MenuSlider inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in-out property <float> value: 1.0;
+    callback changed(float);
+    callback released(float);
+    height: 36px;
+    background: transparent;
+    private property <length> track-x: root.label == "" ? 42px : 46px + slider-label.preferred-width;
+    private property <length> track-width: max(1px, root.width - self.track-x - 22px);
+    Icon { x: 14px; y: 9px; size: 18px; source: root.icon; tint: Theme.ink; }
+    slider-label := Text {
+        x: 40px; height: parent.height;
+        text: root.label;
+        color: Theme.ink;
+        font-family: Theme.font; font-size: Theme.t-body;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: root.track-x; y: (parent.height - 3px) / 2;
+        width: root.track-width; height: 3px; border-radius: 1.5px;
+        background: Theme.border-strong;
+    }
+    Rectangle {
+        x: root.track-x; y: (parent.height - 3px) / 2;
+        width: root.track-width * clamp(root.value, 0, 1); height: 3px; border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        x: root.track-x + root.track-width * clamp(root.value, 0, 1) - 8px;
+        y: (parent.height - 16px) / 2;
+        width: 16px; height: 16px; border-radius: 8px;
+        background: Theme.surface-raised;
+        border-width: 1px; border-color: Theme.border-strong;
+        Rectangle {
+            x: 4px; y: 4px; width: 8px; height: 8px; border-radius: 4px;
+            background: Theme.accent;
+        }
+    }
+    TouchArea {
+        x: root.track-x - 10px; width: root.track-width + 20px;
+        scroll-event(event) => { accept }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.value = clamp((self.mouse-x - 10px) / root.track-width, 0, 1);
+                root.changed(root.value);
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                root.released(root.value);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.value = clamp((self.mouse-x - 10px) / root.track-width, 0, 1);
+                root.changed(root.value);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- dialogs
+
+// The one modal shape: title strip, body, optional footer with one or two
+// equal actions. `closable` adds a corner dismiss; `action-text` adds a quiet
+// header button ("调整顺序").
+export component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <bool> large-title: false;
+    in property <bool> closable: false;
+    in property <string> action-text;
+    in property <string> primary-text;
+    in property <string> secondary-text;
+    in property <bool> primary-enabled: true;
+    in property <bool> primary-danger: false;
+    in property <bool> header-divider: true;
+    out property <length> header-height: root.large-title ? 92px : 70px;
+    out property <length> footer-height: root.primary-text == "" && root.secondary-text == "" ? 0px : 80px;
+    out property <length> body-y: root.header-height;
+    out property <length> body-height: root.height - root.header-height - root.footer-height;
+    callback primary;
+    callback secondary;
+    callback action;
+    callback close;
+    background: Theme.surface-raised;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-xl;
+    drop-shadow-color: Theme.shadow-3-color;
+    drop-shadow-blur: 32px;
+    drop-shadow-offset-y: 12px;
+    clip: false;
+    TouchArea { scroll-event(event) => { accept } }
+    Text {
+        x: 24px; y: root.large-title ? 44px : 22px;
+        width: parent.width - 48px - (root.action-text == "" ? 0px : 110px); height: root.large-title ? 36px : 28px;
+        text: root.title;
+        color: Theme.ink;
+        font-family: Theme.font;
+        font-size: root.large-title ? 24px : 18px;
+        font-weight: root.large-title ? 700 : 500;
+        vertical-alignment: center; overflow: elide;
+    }
+    if root.action-text != "": BtnOutline {
+        x: parent.width - 24px - self.width; y: 21px;
+        width: 96px;
+        height: 28px;
+        text: root.action-text;
+        clicked => { root.action(); }
+    }
+    if root.closable: IconButton {
+        x: parent.width - 14px - self.width; y: 8px;
+        icon: Ico.close;
+        icon-size: 16px;
+        clicked => { root.close(); }
+    }
+    if root.header-divider: Rectangle {
+        x: 0px; y: root.header-height - 1px;
+        width: parent.width; height: 1px;
+        background: Theme.border;
+    }
+    @children
+    if root.footer-height > 0: Rectangle {
+        x: 1px; y: parent.height - root.footer-height;
+        width: parent.width - 2px; height: root.footer-height - 1px;
+        background: Theme.surface;
+        border-bottom-left-radius: Theme.radius-xl;
+        border-bottom-right-radius: Theme.radius-xl;
+        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.border; }
+        private property <length> slot: (parent.width - 48px - 8px) / 2;
+        if root.primary-text != "": Btn {
+            x: 23px; y: 24px;
+            width: parent.slot; height: 32px;
+            text: root.primary-text;
+            enabled: root.primary-enabled;
+            clicked => { root.primary(); }
+        }
+        if root.secondary-text != "": BtnOutline {
+            x: 23px + parent.slot + 8px; y: 24px;
+            width: parent.slot; height: 32px;
+            text: root.secondary-text;
+            clicked => { root.secondary(); }
+        }
+    }
+}
+
+// Window-wide dim layer that also owns outside clicks.
+export component Backdrop inherits Rectangle {
+    in property <bool> dim: true;
+    callback dismissed;
+    background: root.dim ? Theme.scrim : transparent;
+    TouchArea {
+        scroll-event(event) => { accept }
+        clicked => { root.dismissed(); }
+    }
+}
+
+// Collapsible sidebar section header.
+export component NavSection inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> expanded: true;
+    in property <bool> collapsible: true;
+    in property <bool> current: false;
+    callback clicked;
+    height: 40px;
+    background: transparent;
+    Rectangle {
+        x: 4px; y: 2px; width: parent.width - 8px; height: 36px;
+        border-radius: Theme.radius-sm;
+        background: touch.pressed ? Theme.wash-press
+            : root.current ? Theme.wash-selected
+            : touch.has-hover ? Theme.wash-hover : transparent;
+    }
+    if root.current: Rectangle {
+        x: 4px; y: 12px; width: 3px; height: 16px; border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    Icon { x: 15px; y: 10px; source: root.icon; tint: Theme.ink; }
+    Text {
+        x: 44px; width: parent.width - 44px - 40px; height: parent.height;
+        text: root.label;
+        color: Theme.ink;
+        font-family: Theme.font; font-size: Theme.t-body;
+        vertical-alignment: center; overflow: elide;
+    }
+    if root.collapsible: Icon {
+        x: parent.width - 33px; y: 13px;
+        size: 14px;
+        source: root.expanded ? Ico.chevron-up : Ico.chevron-down;
+        tint: Theme.ink-muted;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Sidebar destination under a section. The leading mark is supplied by the
+// caller as children placed in the 20px slot at x = 41.
+export component NavRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> current: false;
+    in property <bool> dimmed: false;
+    in property <bool> show-dot: false;
+    in property <length> trailing: 0px;
+    callback clicked;
+    height: 40px;
+    background: transparent;
+    Rectangle {
+        x: 4px; y: 2px; width: parent.width - 8px; height: 36px;
+        border-radius: Theme.radius-sm;
+        background: touch.pressed ? Theme.wash-press
+            : root.current ? Theme.wash-selected
+            : touch.has-hover ? Theme.wash-hover : transparent;
+    }
+    if root.current: Rectangle {
+        x: 4px; y: 12px; width: 3px; height: 16px; border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    if root.show-dot: Rectangle {
+        x: 26px; y: 17px; width: 6px; height: 6px; border-radius: 3px;
+        background: Theme.presence;
+    }
+    Text {
+        x: 72px; width: max(1px, parent.width - 72px - 12px - root.trailing); height: parent.height;
+        text: root.label;
+        color: root.dimmed && !root.current ? Theme.ink-muted : Theme.ink;
+        font-family: Theme.font; font-size: Theme.t-body;
+        vertical-alignment: center; overflow: elide;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+    @children
+}
+
+// Page heading used by every destination.
+export component PageTitle inherits Text {
+    color: Theme.ink;
+    font-family: Theme.font;
+    font-size: Theme.t-page;
+    font-weight: 700;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// A compact drop-down: grey chip that opens a menu of options.
+export component Dropdown inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> index: 0;
+    in property <bool> enabled: true;
+    in property <length> menu-width: 200px;
+    in-out property <bool> open: false;
+    callback selected(int);
+    height: 24px;
+    width: drop-text.preferred-width + 34px;
+    border-radius: Theme.radius-sm;
+    background: touch.pressed ? Theme.wash-press : touch.has-hover || root.open ? Theme.wash-press : Theme.wash-hover;
+    drop-text := Text {
+        x: 8px; height: parent.height;
+        text: root.index >= 0 && root.index < root.options.length ? root.options[root.index] : "";
+        color: root.enabled ? Theme.ink : Theme.ink-subtle;
+        font-family: Theme.font; font-size: Theme.t-small;
+        vertical-alignment: center;
+    }
+    Icon {
+        x: parent.width - 20px; y: 6px;
+        size: 12px;
+        source: Ico.chevron-down;
+        tint: Theme.ink-muted;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.open = !root.open; } }
+    if root.open: MenuPlate {
+        x: 0px; y: root.height + 4px;
+        width: root.menu-width;
+        height: root.options.length * 32px + 8px;
+        z: 80;
+        for option[i] in root.options: MenuItem {
+            x: 0px; y: 4px + i * 32px;
+            width: parent.width;
+            label: option;
+            mark: 2;
+            checked: i == root.index;
+            clicked => {
+                root.index = i;
+                root.open = false;
+                root.selected(i);
+            }
+        }
+    }
+}
+
+// Underlined tab strip.
+export component Tabs inherits Rectangle {
+    in property <[string]> tabs;
+    in-out property <int> index: 0;
+    callback selected(int);
+    height: 32px;
+    background: transparent;
+    HorizontalLayout {
+        spacing: 32px;
+        alignment: start;
+        for tab[i] in root.tabs: Rectangle {
+            width: tab-text.preferred-width;
+            height: 32px;
+            tab-text := Text {
+                height: 24px;
+                text: tab;
+                color: i == root.index ? Theme.ink : tab-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                font-family: Theme.font; font-size: Theme.t-body;
+                vertical-alignment: center;
+            }
+            if i == root.index: Rectangle {
+                x: (parent.width - 16px) / 2; y: 27px;
+                width: 16px; height: 3px; border-radius: 1.5px;
+                background: Theme.accent;
+            }
+            tab-touch := TouchArea {
+                clicked => { root.index = i; root.selected(i); }
+            }
+        }
+    }
+}
+
+// Settings row: icon, title, optional description, control slot on the right.
+// The control is centred on the whole row, including its description.
+export component SettingItem inherits Rectangle {
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    in property <string> title;
+    in property <string> description;
+    in property <string> link-text;
+    in property <string> state-text;
+    in property <length> control-width: 40px;
+    in property <bool> divider: false;
+    callback link-clicked;
+    height: root.description == "" && root.link-text == "" ? 58px : 70px;
+    background: transparent;
+    if root.divider: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: 1px;
+        background: Theme.hairline;
+    }
+    if root.has-icon: Icon {
+        x: 19px; y: (parent.height - 24px) / 2;
+        size: 24px;
+        source: root.icon;
+        tint: Theme.ink;
+    }
+    VerticalLayout {
+        x: 59px; y: 0px;
+        width: max(1px, parent.width - 59px - root.control-width - 16px - 16px
+            - (root.state-text == "" ? 0px : 34px));
+        height: parent.height;
+        alignment: center;
+        spacing: 3px;
+        Text {
+            height: 20px;
+            text: root.title;
+            color: Theme.ink;
+            font-family: Theme.font; font-size: Theme.t-body;
+            vertical-alignment: center; overflow: elide;
+        }
+        if root.description != "" || root.link-text != "": HorizontalLayout {
+            height: 18px;
+            spacing: 10px;
+            alignment: start;
+            if root.description != "": Text {
+                text: root.description;
+                color: Theme.ink-muted;
+                font-family: Theme.font; font-size: Theme.t-small;
+                vertical-alignment: center; overflow: elide;
+            }
+            if root.link-text != "": TextLink {
+                height: 18px;
+                text: root.link-text;
+                clicked => { root.link-clicked(); }
+            }
+        }
+    }
+    if root.state-text != "": Text {
+        x: parent.width - 16px - root.control-width - 12px - self.width;
+        width: 24px; height: parent.height;
+        text: root.state-text;
+        color: Theme.ink;
+        font-family: Theme.font; font-size: Theme.t-body;
+        horizontal-alignment: right; vertical-alignment: center;
+    }
+    HorizontalLayout {
+        x: parent.width - 16px - root.control-width;
+        y: (parent.height - 34px) / 2;
+        width: root.control-width;
+        height: 34px;
+        alignment: end;
+        spacing: 4px;
+        @children
+    }
+}

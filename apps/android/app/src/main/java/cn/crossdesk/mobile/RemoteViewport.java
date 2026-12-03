@@ -110,6 +110,15 @@ final class RemoteViewport {
         return true;
     }
 
+    /** Continue an outward widget drag when its body, not its hotspot, hits the bottom. */
+    boolean panForWidget(float anchorY,float dy,float bottomClearance){
+        if(baseHeight==0||!Float.isFinite(dy)||dy==0)return false;
+        float limit=containerHeight-keyboardInset-Math.max(0,bottomClearance);
+        if(dy<=0||anchorY<limit-2)return false;
+        float before=offsetY;edgePanned=true;panBy(0,-dy);
+        return Math.abs(before-offsetY)>.001f;
+    }
+
     // Keep room for the cursor glyph when its hotspot reaches a screen edge.
     private static float followPointer(float position, float length, float inset) {
         float margin = Math.min(inset, length / 2);

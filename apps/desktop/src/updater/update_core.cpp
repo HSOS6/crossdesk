@@ -23,7 +23,9 @@
 namespace crossdesk::updater {
 namespace {
 constexpr std::uint64_t kMaxPackageSize = 2ULL * 1024 * 1024 * 1024;
-constexpr const char* kDownloadOrigin = "https://downloads.crossdesk.cn";
+constexpr const char* kDownloadOrigin =
+    "https://github.com/HSOS6/crossdesk/releases/download";
+constexpr const char* kDownloadPathBase = "/HSOS6/crossdesk/releases/download";
 
 std::string Hex(const unsigned char* data, std::size_t length) {
   constexpr char digits[] = "0123456789abcdef";
@@ -104,7 +106,7 @@ Artifact VerifyEnvelope(const std::string& envelope, const std::string& public_k
     throw std::runtime_error("Update platform/version does not match this installation");
   if (!artifact.size || artifact.size > kMaxPackageSize ||
       artifact.filename != ExpectedFilename(platform, artifact.version) ||
-      artifact.url != std::string(kDownloadOrigin) + "/" + artifact.filename)
+      artifact.url != std::string(kDownloadOrigin) + "/v" + artifact.version + "/" + artifact.filename)
     throw std::runtime_error("Invalid update package metadata");
   Unhex(artifact.sha256, 32);
   return artifact;
@@ -150,11 +152,11 @@ std::string DownloadUrl(const std::string& manifest, const std::string& platform
   try {
     const auto download = nlohmann::json::parse(manifest).at("downloads").at(platform);
     const auto filename = ExpectedFilename(platform, version);
-    const auto url = std::string(kDownloadOrigin) + "/" + filename;
+    const auto url = std::string(kDownloadOrigin) + "/v" + version + "/" + filename;
     if (download.at("version") == version && download.at("filename") == filename &&
         download.at("url") == url) return url;
   } catch (const std::exception&) {}
-  return "https://crossdesk.cn";
+  return "https://github.com/HSOS6/crossdesk/releases";
 }
 
 std::string SignedDownload(const std::string& manifest, const std::string& platform) {
@@ -207,7 +209,8 @@ void DownloadPackage(const Artifact& artifact, const fs::path& destination,
   std::ofstream file(destination, std::ios::binary | std::ios::trunc);
   if (!file) throw std::runtime_error("Cannot create update download");
   std::uint64_t received = 0;
-  const auto response = client.Get(("/" + artifact.filename).c_str(),
+  const auto response = client.Get(
+      (std::string(kDownloadPathBase) + "/v" + artifact.version + "/" + artifact.filename).c_str(),
       [&](const httplib::Response& headers) {
         return headers.status == 200 && !cancel.load();
       },

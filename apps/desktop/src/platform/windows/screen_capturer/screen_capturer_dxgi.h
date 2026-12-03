@@ -67,6 +67,12 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   int GetCurrentMonitorIndex() const override {
     return monitor_index_.load(std::memory_order_relaxed);
   }
+  bool SetFrameRate(int fps) override {
+    if (fps < 1 || fps > 144) return false;
+    fps_ = fps;
+    return true;
+  }
+  bool SupportsFrameRate(int fps) const override;
 
  private:
   struct FrameCursor;
@@ -117,7 +123,7 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   int fps_ = 60;
   const std::atomic<int>* const live_frame_rate_;
   cb_desktop_data callback_ = nullptr;
-  std::mutex switch_mutex_;
+  mutable std::mutex switch_mutex_;
 
   unsigned char* nv12_frame_ = nullptr;
   int nv12_width_ = 0;

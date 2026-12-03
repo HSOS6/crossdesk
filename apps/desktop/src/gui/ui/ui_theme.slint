@@ -1,0 +1,179 @@
+// Central design tokens for every CrossDesk window.
+//
+// One system: colours, type, spacing, radii, elevation and motion all come from
+// here. Every screen reads its colour from these tokens, so light and dark can
+// never drift apart per page.
+//
+// `mode` is the user's appearance choice: 0 follows the operating system,
+// 1 is light, 2 is dark. Each window mirrors its saved preference into this
+// global (globals are per window), so every surface switches together.
+//
+// Easing curves cannot be stored in a property, so they live as documented
+// constants and must be copy-pasted verbatim:
+//   standard  cubic-bezier(0.23, 1, 0.32, 1)   // enter/exit with size
+//   move      cubic-bezier(0.77, 0, 0.175, 1)  // on-screen reposition
+//   sheet     cubic-bezier(0.32, 0.72, 0, 1)   // side/bottom panel
+//   colour    ease                             // colour/opacity changes
+//   never     ease-in
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // ---- scheme ----------------------------------------------------------
+    in-out property <int> mode: 1;
+    out property <bool> dark:
+        mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
+
+    // ---- type families ---------------------------------------------------
+    out property <string> font: "Segoe UI";
+    out property <string> font-mono: "Consolas";
+
+    // ---- colour: grounds -------------------------------------------------
+    // Light: paper grey with white cards. Dark: deep slate with lifted cards.
+    out property <color> canvas: dark ? #15191e : #f0f5f8;
+    out property <color> surface: dark ? #1b2026 : #f8fbfd;
+    out property <color> surface-raised: dark ? #232931 : #ffffff;
+    out property <color> surface-sunken: dark ? #1a1f25 : #f0f5f8;
+
+    // ---- colour: ink -----------------------------------------------------
+    out property <color> ink: dark ? #e9eef6 : #191919;
+    out property <color> ink-muted: dark ? #a3acb8 : #606266;
+    out property <color> ink-subtle: dark ? #6c7787 : #9a9c9f;
+    out property <color> ink-inverse: dark ? #0b1017 : #ffffff;
+
+    // ---- colour: lines ---------------------------------------------------
+    out property <color> hairline: dark ? #2a313a : #eeeeee;
+    out property <color> border: dark ? #303843 : #e5e7e8;
+    out property <color> border-strong: dark ? #4a5563 : #b9bcbf;
+    out property <color> top-highlight: transparent;
+
+    // ---- colour: accent (the only filled colour in the app) --------------
+    out property <color> accent: dark ? #5b93ff : #3a7bfc;
+    out property <color> accent-hover: dark ? #74a4ff : #2f6ff0;
+    out property <color> accent-press: dark ? #4c82ea : #2863dc;
+    out property <color> accent-soft: dark ? #1d2b45 : #def0ff;
+    out property <color> on-accent: dark ? #0b1017 : #ffffff;
+    out property <color> focus-ring: dark ? #5b93ff : #0b66dd;
+
+    // ---- colour: status --------------------------------------------------
+    out property <color> success: dark ? #4ade80 : #22c55e;
+    out property <color> warning: dark ? #fbbf24 : #f79009;
+    out property <color> danger: dark ? #ff6b6b : #d9453a;
+
+    // ---- colour: state washes -------------------------------------------
+    out property <color> wash-hover: dark ? #232a33 : #e9eef1;
+    out property <color> wash-press: dark ? #2a323d : #dfe5e8;
+    out property <color> wash-selected: dark ? #29313b : #e4e9eb;
+    // Track of a segmented control (ID / IP switch).
+    out property <color> track: dark ? #1e2632 : #e9eef1;
+    out property <color> scrim: dark ? #00000099 : #0000004d;
+
+    // ---- colour: additions for the 2026-11 shell --------------------------
+    // Text on an accent-soft ground and inline links.
+    out property <color> accent-ink: dark ? #8db6ff : #0b66dd;
+    // Menus and popovers sit on a slightly cooler plate than cards.
+    out property <color> menu: dark ? #252b33 : #f8f8f9;
+    out property <color> menu-hover: dark ? #323a45 : #e6e7e9;
+    // A disabled filled action keeps its shape and loses its colour.
+    out property <color> disabled-fill: dark ? #3a424d : #c1c2c2;
+    out property <color> on-disabled: dark ? #7d8794 : #ffffff;
+    // Presence: the online pill is ink with a signal dot.
+    out property <color> pill-online: dark ? #e9eef6 : #191919;
+    out property <color> pill-offline: dark ? #323a45 : #dfe1e3;
+    out property <color> presence: dark ? #4ade80 : #33dd36;
+    // The signal dot inside the dark 在线 pill is a cooler green than the
+    // sidebar dot, as in the reference.
+    out property <color> pill-dot: dark ? #4ade80 : #0effaf;
+    // Remote-session chrome strip.
+    out property <color> chrome: dark ? #11151a : #d7dce0;
+    out property <color> chrome-hover: dark ? #1d232b : #c9cfd4;
+    // The Windows tile behind a device's platform mark.
+    out property <color> tile: dark ? #3d86ff : #3284ff;
+    out property <color> tile-off: dark ? #59626e : #b3b5b8;
+    out property <length> t-page: 24px;
+    out property <length> t-card: 16px;
+    out property <length> t-body: 14px;
+    out property <length> t-small: 12px;
+    out property <length> bar-height: 48px;
+
+    // ---- type scale (size / tracking / weight; height is set by layout) --
+    out property <length> text-title: 26px;
+    out property <length> text-title-tracking: -0.5px;
+    out property <int> text-title-weight: 600;
+    out property <length> text-page: 26px;
+    out property <length> text-page-tracking: -0.6px;
+    out property <int> text-page-weight: 700;
+    out property <length> text-heading: 17px;
+    out property <length> text-heading-tracking: -0.2px;
+    out property <int> text-heading-weight: 600;
+    out property <length> text-card: 15px;
+    out property <length> text-card-tracking: -0.15px;
+    out property <int> text-card-weight: 600;
+    out property <length> text-body: 13px;
+    out property <length> text-body-tracking: -0.04px;
+    out property <int> text-body-weight: 400;
+    out property <length> text-label: 14px;
+    out property <int> text-label-weight: 500;
+    out property <length> text-caption: 12.5px;
+    out property <length> text-caption-tracking: 0px;
+    out property <int> text-caption-weight: 400;
+    out property <length> text-micro: 11.5px;
+    out property <int> text-micro-weight: 500;
+    out property <length> text-display: 32px;
+    out property <length> text-display-tracking: -0.4px;
+    out property <int> text-display-weight: 700;
+
+    // ---- spacing (4px grid) ---------------------------------------------
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-5: 24px;
+    out property <length> space-6: 32px;
+    out property <length> space-7: 48px;
+
+    // ---- radii -----------------------------------------------------------
+    // Desktop surfaces use small corners; only switches/avatars remain round.
+    out property <length> radius-xs: 2px;
+    out property <length> radius-sm: 4px;
+    out property <length> radius-md: 4px;
+    out property <length> radius-lg: 6px;
+    out property <length> radius-xl: 8px;
+
+    // ---- control metrics -------------------------------------------------
+    out property <length> control-height: 32px;
+    out property <length> control-height-sm: 26px;
+    out property <length> field-height: 32px;
+    out property <length> row-height: 48px;
+    out property <length> row-height-dense: 32px;
+    out property <length> row-height-tree: 28px;
+    out property <length> head-height: 48px;
+    out property <length> pane-padding: 28px;
+    out property <length> card-padding: 20px;
+    out property <length> rail-width: 240px;
+    out property <length> page-padding: 36px;
+    out property <length> page-column: 820px;
+    out property <length> icon: 16px;
+    out property <length> icon-sm: 14px;
+
+    // ---- elevation: only floating layers cast a shadow -------------------
+    out property <color> shadow-1-color: dark ? #00000033 : #0f1a2e26;
+    out property <length> shadow-1-blur: 2px;
+    out property <length> shadow-1-offset: 1px;
+    out property <color> shadow-2-color: dark ? #00000055 : #0f1a2e24;
+    out property <length> shadow-2-blur: 8px;
+    out property <length> shadow-2-offset: 2px;
+    out property <color> shadow-3-color: dark ? #00000080 : #0f1a2e38;
+    out property <length> shadow-3-blur: 24px;
+    out property <length> shadow-3-offset: 8px;
+    out property <color> shadow-card-color: dark ? #0000002e : #0f1a2e14;
+    out property <length> shadow-card-blur: 16px;
+    out property <length> shadow-card-offset: 4px;
+
+    // ---- motion ----------------------------------------------------------
+    out property <duration> motion-press: 100ms;
+    out property <duration> motion-hover: 125ms;
+    out property <duration> motion-move: 200ms;
+    out property <duration> motion-panel: 250ms;
+    out property <duration> motion-sheet: 300ms;
+    out property <duration> motion-toast: 400ms;
+}

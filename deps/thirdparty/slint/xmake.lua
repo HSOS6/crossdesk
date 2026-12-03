@@ -129,6 +129,13 @@ package("slint")
             -- Slint is a Rust cdylib: CMake's /MT setting alone does not affect it.
             -- Encoded flags take precedence over RUSTFLAGS set by Corrosion.
             envs = cmake.buildenvs(package)
+            local corrosion_dir = os.getenv("CROSSDESK_CORROSION_DIR")
+            if corrosion_dir and os.isdir(corrosion_dir) then
+                -- Slint's CMake pulls Corrosion through FetchContent, which clones
+                -- GitHub during configure and fails behind restrictive networks.
+                -- Point it at a local checkout instead.
+                envs.FETCHCONTENT_SOURCE_DIR_CORROSION = corrosion_dir
+            end
             local rustflags = os.getenv("CARGO_ENCODED_RUSTFLAGS")
             if rustflags == nil then
                 rustflags = table.concat((os.getenv("RUSTFLAGS") or ""):split("%s+"), "\31")

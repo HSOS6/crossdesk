@@ -33,6 +33,10 @@
 #include "network/lan/lan_identity.h"
 #include "rd_log.h"
 #include "runtime/gui_runtime.h"
+#ifdef _WIN32
+#include <openssl/rand.h>
+#include "runtime/stable_device_identity.h"
+#endif
 
 namespace crossdesk {
 namespace {
@@ -248,6 +252,43 @@ bool WriteFileAtomically(const std::filesystem::path &target,
 
 SettingsManager::SettingsManager(GuiRuntime &owner) : owner_(owner) {}
 
+#ifdef _WIN32
+bool SettingsManager::UsesStableIdentity() const {
+  return !owner_.managed_host_frontend_ && !owner_.unattended_host_ && !owner_.shared_identity_;
+}
+bool SettingsManager::ReconcileStableIdentityLocked() {
+  if (!UsesStableIdentity()) return false;
+  if (!stable_identity_) stable_identity_ = std::make_unique<StableDeviceIdentity>(
+      StableDeviceIdentity::DefaultDirectory(), owner_.cache_path_);
+  cache_v3_.base = cache_v2_;
+  const bool changed = stable_identity_->Reconcile(cache_v3_,
+      {owner_.config_center_->GetDefaultServerHost(), owner_.config_center_->GetDefaultSignalServerPort(), false},
+      {owner_.config_center_->GetSignalServerHost(), owner_.config_center_->GetSignalServerPort(), true});
+  cache_v2_ = cache_v3_.base;
+  CopyString(owner_.client_id_with_password_, cache_v2_.client_id_with_password);
+  CopyString(owner_.self_hosted_id_, cache_v2_.self_hosted_id);
+  return changed;
+}
+#endif
+bool SettingsManager::PrepareIdentityForConnection() {
+  std::lock_guard<std::mutex> lock(cache_mutex_);
+  if (identity_failed_) return false;
+#ifdef _WIN32
+  if (UsesStableIdentity()) {
+    try {
+      // An endpoint switch rewrites the stable records; the per-folder mirror
+      // must follow immediately or the next launch would read a stale identity
+      // for a server it no longer belongs to.
+      if (ReconcileStableIdentityLocked() && SaveLocked() != 0) {
+        identity_failed_ = true;
+        return false;
+      }
+    } catch (...) { identity_failed_ = true; return false; }
+  }
+#endif
+  return true;
+}
+
 bool SettingsManager::ApplyHostIdentity(const std::string& identity, bool self_hosted) {
   if (identity.size() != 16 || identity[9] != '@' ||
       identity.substr(0, 9).find_first_not_of("0123456789") != std::string::npos)
@@ -257,12 +298,50 @@ bool SettingsManager::ApplyHostIdentity(const std::string& identity, bool self_h
   return SaveLocked() == 0;
 }
 
+bool SettingsManager::ResetSelfHostedIdentity() {
+  if (!owner_.config_center_ || !owner_.config_center_->IsSelfHosted())
+    return false;
+  std::lock_guard lock(cache_mutex_);
+  if (identity_failed_) return false;
+  LOG_WARN("Resetting the rejected self-hosted device identity");
+  owner_.self_hosted_id_[0] = '\0';
+  owner_.self_hosted_user_id_[0] = '\0';
+  owner_.connection_login_identity_[0] = '\0';
+  cache_v2_.self_hosted_id[0] = '\0';
+  // A pending password rotation belongs to the dropped identity.
+  std::memset(cache_v3_.pending_identity, 0, sizeof(cache_v3_.pending_identity));
+  std::memset(cache_v3_.pending_request_id, 0, sizeof(cache_v3_.pending_request_id));
+  std::memset(cache_v3_.pending_server_host, 0, sizeof(cache_v3_.pending_server_host));
+  cache_v3_.pending_server_port = 0;
+  cache_v3_.pending_self_hosted = false;
+#ifdef _WIN32
+  if (UsesStableIdentity()) {
+    try {
+      if (!stable_identity_)
+        stable_identity_ = std::make_unique<StableDeviceIdentity>(
+            StableDeviceIdentity::DefaultDirectory(), owner_.cache_path_);
+      stable_identity_->ResetSelfHosted(
+          {owner_.config_center_->GetDefaultServerHost(),
+           owner_.config_center_->GetDefaultSignalServerPort(), false},
+          {owner_.config_center_->GetSignalServerHost(),
+           owner_.config_center_->GetSignalServerPort(), true});
+    } catch (const std::exception& error) {
+      LOG_WARN("Cannot reset the stable device identity: {}", error.what());
+      identity_failed_ = true;
+      return false;
+    }
+  }
+#endif
+  return SaveLocked() == 0;
+}
+
 int SettingsManager::Save() {
   std::lock_guard<std::mutex> lock(cache_mutex_);
   return SaveLocked();
 }
 
 int SettingsManager::SaveLocked() {
+  if (identity_failed_) return -1;
   CopyString(cache_v2_.client_id_with_password,
              owner_.client_id_with_password_);
   std::memcpy(cache_v2_.key, owner_.aes128_key_, sizeof(owner_.aes128_key_));
@@ -280,8 +359,19 @@ int SettingsManager::SaveLocked() {
   cache_v3_.checksum =
       credential_cache::Checksum(&cache_v3_, offsetof(CacheV3, checksum));
 
+#ifdef _WIN32
+  if (UsesStableIdentity()) {
+    try {
+      if (!stable_identity_) throw std::runtime_error("Identity not prepared");
+      stable_identity_->Save(cache_v3_);
+    } catch (...) { identity_failed_ = true; return -1; }
+  }
+#endif
   if (!WriteFileAtomically(owner_.cache_path_ + "/secure_cache_v3.enc",
                            &cache_v3_, sizeof(cache_v3_))) {
+#ifdef _WIN32
+    if (UsesStableIdentity()) identity_failed_ = true;
+#endif
     return -1;
   }
 
@@ -374,6 +464,51 @@ std::string SettingsManager::ActiveIdentity() const {
 int SettingsManager::Load() {
   std::unique_lock<std::mutex> lock(cache_mutex_);
 
+#ifdef _WIN32
+  if (UsesStableIdentity()) {
+    try {
+      const bool local = StableDeviceIdentity::ReadLocal(owner_.cache_path_, cache_v3_);
+      cache_v2_ = cache_v3_.base;
+      if (!local) {
+        if (RAND_bytes(cache_v2_.key, sizeof(cache_v2_.key)) != 1 ||
+            RAND_bytes(cache_v2_.iv, sizeof(cache_v2_.iv)) != 1)
+          throw std::runtime_error("Local encryption unavailable");
+      }
+      std::memcpy(owner_.aes128_key_, cache_v2_.key, sizeof(cache_v2_.key));
+      std::memcpy(owner_.aes128_iv_, cache_v2_.iv, sizeof(cache_v2_.iv));
+      ReconcileStableIdentityLocked();
+      if (SaveLocked() != 0) throw std::runtime_error("Cannot persist device identity");
+      lock.unlock();
+      ActivateCachedPublicIdentity();
+      owner_.thumbnail_ = std::make_shared<Thumbnail>(owner_.cache_path_ + "/thumbnails/",
+          owner_.aes128_key_, owner_.aes128_iv_);
+      owner_.language_button_value_ = static_cast<int>(owner_.config_center_->GetLanguage());
+      owner_.video_encode_format_button_value_ = static_cast<int>(owner_.config_center_->GetVideoEncodeFormat());
+      owner_.enable_self_hosted_ = owner_.config_center_->IsSelfHosted();
+      owner_.enable_autostart_ = owner_.config_center_->IsEnableAutostart();
+      owner_.enable_daemon_ = owner_.config_center_->IsEnableDaemon();
+#if CROSSDESK_PORTABLE
+      owner_.portable_service_prompt_suppressed_ = owner_.config_center_->IsPortableServicePromptSuppressed();
+      owner_.portable_service_do_not_remind_ = owner_.portable_service_prompt_suppressed_;
+#endif
+      CopyString(owner_.file_transfer_save_path_buf_, owner_.config_center_->GetFileTransferSavePath().c_str());
+      owner_.file_transfer_save_path_last_ = owner_.config_center_->GetFileTransferSavePath();
+      owner_.language_button_value_last_ = owner_.language_button_value_;
+      owner_.video_encode_format_button_value_last_ = owner_.video_encode_format_button_value_;
+      owner_.enable_self_hosted_last_ = owner_.enable_self_hosted_;
+      owner_.enable_autostart_last_ = owner_.enable_autostart_;
+      return 0;
+    } catch (const std::exception& error) {
+      LOG_ERROR("Cannot load or reconcile stable device identity: {}", error.what());
+      identity_failed_ = true;
+      throw;
+    } catch (...) {
+      LOG_ERROR("Cannot load or reconcile stable device identity: unknown error");
+      identity_failed_ = true;
+      throw;
+    }
+  }
+#endif
 #if defined(__linux__) && !defined(__OHOS__)
   // Migrate all generations in place, even when only v3 is used. A chmod
   // failure must not turn a readable identity into a missing/invalid cache.
@@ -487,7 +622,13 @@ int SettingsManager::Load() {
 
 bool SettingsManager::LoadCachedSelfHostedIdentity() {
   std::lock_guard<std::mutex> lock(cache_mutex_);
-  if ((!ReadV3Locked() && !ReadV2Locked()) ||
+  const bool use_memory =
+#ifdef _WIN32
+      UsesStableIdentity();
+#else
+      false;
+#endif
+  if ((!use_memory && !ReadV3Locked() && !ReadV2Locked()) ||
       cache_v2_.self_hosted_id[0] == '\0') {
     std::memset(owner_.self_hosted_id_, 0, sizeof(owner_.self_hosted_id_));
     std::memset(owner_.client_id_, 0, sizeof(owner_.client_id_));

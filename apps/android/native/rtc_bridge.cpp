@@ -19,6 +19,8 @@
 #include <stdexcept>
 #include <vector>
 #include "controller_protocol.h"
+#include "extended_control.h"
+#include "cursor_feedback.h"
 #include <mobile_game_input.h>
 #include "mobile_direct_connection.h"
 #include "../../../libs/controller/include/mobile_device_trust.h"
@@ -85,12 +87,22 @@ struct Session {
     });
   }
   std::set<int> pressed_keys;
-  enum class ButtonState { up, absolute_down, relative_down };
-  std::array<ButtonState, 3> buttons{};
-  void TrackMouseButton(int flag, ButtonState down_state) {
-    if (flag >= MouseFlag::left_down && flag <= MouseFlag::middle_up)
-      buttons[(flag - 1) / 2] = (flag & 1) ? down_state : ButtonState::up;
+  unsigned pressed_buttons = 0, relative_buttons = 0;
+  std::atomic<bool> supports_relative_mouse{false}, supports_native_touch{false};
+  uint32_t touch_seq = 0, touch_contacts = 0;
+  int touch_display = 0;
+  uint32_t NextTouchSequence() { if (!++touch_seq) ++touch_seq; return touch_seq; }
+  bool CancelTouch() {
+    if (!touch_contacts) return true;
+    // Upstream wire: an empty contacts frame cancels the gesture.
+    RemoteAction action{}; action.type = ControlType::touch_frame;
+    action.touch_display = touch_display;
+    if (!Send(kMouseStream, action.to_json())) {
+      Event(4, {{"type", "touch_input_error"}}); return false;
+    }
+    touch_contacts = 0; return true;
   }
+  float pointer_x = .5f, pointer_y = .5f;
   mobile_controller::GamePointer game_pointer;
   android_controller::LatestFrameWorker<VideoPicture> renderer{
       [this](VideoPicture picture) { RenderVideo(this, std::move(picture)); }};
@@ -117,9 +129,9 @@ struct Session {
   void Event(int type, const json& value) {
     const std::string data = value.dump(-1, ' ', false, json::error_handler_t::replace); Event(type, data.data(), data.size());
   }
-  void Send(const char* stream, const std::string& data) {
-    if (controller && !stopping && !data.empty())
-      MiniRtcSendReliableDataFrame(controller, data.data(), data.size(), stream);
+  bool Send(const char* stream, const std::string& data) {
+    return controller && !stopping && !data.empty() &&
+        MiniRtcSendReliableDataFrame(controller, data.data(), data.size(), stream) == 0;
   }
   void Surface(JNIEnv* env, jobject surface) {
     std::lock_guard<std::mutex> lock(render_mutex);
@@ -136,22 +148,20 @@ struct Session {
     // delivered input even when queued Java key-up events were cancelled.
     if (controller) {
       GameEvent(static_cast<int>(mobile_controller::GameControl::reset), 0, 0, 0);
+      CancelTouch();
       for (int key : pressed_keys) {
         RemoteAction action{}; action.type = keyboard;
         action.k = {static_cast<size_t>(key), 0, false, key_up};
         Send(kKeyboardStream, action.to_json());
       }
-      for (size_t button = 0; button < buttons.size(); ++button) {
-        if (buttons[button] == ButtonState::up) continue;
-        const auto flag = static_cast<MouseFlag>(MouseFlag::left_up + button * 2);
-        if (buttons[button] == ButtonState::relative_down) {
-          Send(kMouseStream, android_controller::RelativeMouseMessage(flag, 0, 0, 0));
-        } else {
-          RemoteAction action{};
-          action.type = mouse;
-          action.m = {game_pointer.x, game_pointer.y, 0, flag};
-          Send(kMouseStream, action.to_json());
-        }
+      for (int button = 0; button < 3; ++button) {
+        if (!(pressed_buttons & (1u << button))) continue;
+        RemoteAction action{}; action.type = mouse;
+        const auto flag = static_cast<MouseFlag>(2 + button * 2);
+        if (relative_buttons & (1u << button)) {
+          action.type = relative_mouse; action.rm = {0, 0, 0, flag};
+        } else action.m = {pointer_x, pointer_y, 0, flag};
+        Send(kMouseStream, action.to_json());
       }
     }
     stopping = true;
@@ -221,16 +231,39 @@ void Data(const char* data, size_t size, const char*, size_t,
   const std::string name(stream, stream_size);
   if (name == kFileStream) { ctx->owner->files.Receive(data, size); return; }
   if (name == kFileFeedbackStream) { ctx->owner->files.Ack(data, size); return; }
+  if (name == kMouseStream) {
+    // Cursor feedback is sent on the reliable mouse stream, not control.
+    if(auto message=android_controller::CursorFeedback(name,std::string_view(data,size)))
+      ctx->owner->Event(4,message->data(),message->size());
+    return;
+  }
   if (name == kControlStream) {
     if (auto proof = ctx->owner->trust->ChallengeResponse(std::string_view(data, size),
             ctx->owner->controller_login.substr(2), "CrossDesk Android")) {
       ctx->owner->Send(kControlStream, *proof);
       return;
     }
+    // The legacy numeric action decoder intentionally rejects string types.
+    // Forward only validated bounded extension replies (including host touch
+    // acceptance/failure); never arbitrary string-typed data.
+    const auto extended = json::parse(data, data + size, nullptr, false);
+    if (android_controller::ValidExtendedReply(extended)) {
+      ctx->owner->Event(4, data, size);
+      return;
+    }
     RemoteAction action{};
     if (action.from_json(std::string(data, size))) {
-      const auto message = action.to_json();
-      ctx->owner->Event(4, message.data(), message.size());
+      // Preserve advertised capability extensions after validating the numeric
+      // action. Re-serializing an older RemoteAction drops new host_info keys.
+      if (action.type == host_infomation) {
+        ctx->owner->supports_relative_mouse = action.i.supports_relative_mouse;
+        ctx->owner->supports_native_touch = action.i.supports_native_touch;
+        ctx->owner->Event(4, data, size);
+      }
+      else {
+        const auto message = action.to_json();
+        ctx->owner->Event(4, message.data(), message.size());
+      }
       FreeRemoteAction(action);
     }
   }
@@ -474,11 +507,122 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nTouch)(
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nPointer)(
     JNIEnv*, jclass, jlong handle, jfloat x, jfloat y, jint flag, jint wheel) {
   auto* s = From(handle); if (!s || flag < 0 || flag > 8) return;
+  if (flag >= 2 && flag <= 6 && !(flag & 1) &&
+      !(s->pressed_buttons & (1u << ((flag - 1) / 2)))) return;
   RemoteAction action{}; action.type = mouse;
   action.m = {std::clamp(x, 0.f, 1.f), std::clamp(y, 0.f, 1.f), wheel, static_cast<MouseFlag>(flag)};
+  s->pointer_x = action.m.x; s->pointer_y = action.m.y;
   s->game_pointer.x = action.m.x; s->game_pointer.y = action.m.y;
-  s->TrackMouseButton(flag, Session::ButtonState::absolute_down);
-  s->Send(kMouseStream, action.to_json());
+  // A late release always follows the transport used by its down, even if a
+  // capability/mode changed between enqueue and execution.
+  if (flag >= 2 && flag <= 6 && !(flag & 1) &&
+      (s->relative_buttons & (1u << ((flag - 1) / 2)))) {
+    action.type = relative_mouse; action.rm = {0, 0, 0, static_cast<MouseFlag>(flag)};
+  }
+  if (!s->Send(kMouseStream, action.to_json())) {
+    if (action.type == relative_mouse) s->Event(4, {{"type", "relative_input_error"}});
+    return;
+  }
+  if (flag >= 1 && flag <= 6) {
+    const unsigned bit = 1u << ((flag - 1) / 2);
+    if (flag & 1) { s->pressed_buttons |= bit; s->relative_buttons &= ~bit; }
+    else { s->pressed_buttons &= ~bit; s->relative_buttons &= ~bit; }
+  }
+}
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(nRelativePointer)(
+    JNIEnv*, jclass, jlong handle, jint dx, jint dy, jint flag, jint wheel) {
+  auto* s = From(handle);
+  if (!s || dx < -32767 || dx > 32767 || dy < -32767 || dy > 32767 ||
+      flag < 0 || flag > 8 || wheel < -120 || wheel > 120) return;
+  const bool release = flag >= 2 && flag <= 6 && !(flag & 1);
+  const unsigned release_bit = release ? 1u << ((flag - 1) / 2) : 0;
+  if (release && !(s->pressed_buttons & release_bit)) return;
+  if (!s->supports_relative_mouse && !(s->relative_buttons & release_bit)) return;
+  RemoteAction action{}; action.type = relative_mouse;
+  action.rm = {dx, dy, wheel, static_cast<MouseFlag>(flag)};
+  if (release && !(s->relative_buttons & release_bit)) {
+    action.type = mouse; action.m = {s->pointer_x, s->pointer_y, 0, static_cast<MouseFlag>(flag)};
+  }
+  if (!s->Send(kMouseStream, action.to_json())) {
+    // Relative deltas cannot be repaired by a later absolute position. Report
+    // transport rejection; Java ends this session rather than silently drift.
+    s->Event(4, {{"type", "relative_input_error"}});
+    return;
+  }
+  if (flag >= 1 && flag <= 6) {
+    const unsigned bit = 1u << ((flag - 1) / 2);
+    if (flag & 1) { s->pressed_buttons |= bit; s->relative_buttons |= bit; }
+    else { s->pressed_buttons &= ~bit; s->relative_buttons &= ~bit; }
+  }
+}
+extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nTouchFrame)(
+    JNIEnv* env, jclass, jlong handle, jint display, jboolean cancel, jbyteArray contacts) {
+  auto* s = From(handle);
+  if (!s || !s->controller || s->stopping || !contacts || display < 0 || display > 7) return false;
+  const auto size = env->GetArrayLength(contacts);
+  if (size <= 0 || size > 4096) return false;
+  std::string bytes(size, '\0');
+  env->GetByteArrayRegion(contacts, 0, size, reinterpret_cast<jbyte*>(bytes.data()));
+  if (env->ExceptionCheck()) return false;
+  const auto list = json::parse(bytes, nullptr, false);
+  // Java supplies integer fixed-point contacts {id, phase, x, y} in 0..65535.
+  if (!list.is_array() || list.size() > kMaxTouchContacts) return false;
+  if (!cancel && !s->supports_native_touch) return false;
+  if (!cancel && display != s->display.load()) return false;
+  if (cancel) {
+    // Cancellation remains legal after capability loss or a mode change. The
+    // upstream wire expresses it as an empty contacts frame.
+    return s->CancelTouch();
+  }
+  if (s->touch_contacts && s->touch_display != display && !s->CancelTouch()) return false;
+  RemoteAction action{}; action.type = ControlType::touch_frame;
+  action.touch_display = display;
+  uint32_t next = 0, mentioned = 0, used = 0;
+  for (const auto& item : list) {
+    if (!item.is_object()) return false;
+    const auto id = item.find("id"), phase = item.find("phase");
+    const auto x = item.find("x"), y = item.find("y");
+    if (id == item.end() || phase == item.end() || x == item.end() || y == item.end() ||
+        !id->is_number_integer() || !phase->is_number_integer() ||
+        !x->is_number_integer() || !y->is_number_integer()) return false;
+    const long contact = id->get<long>(), point = phase->get<long>();
+    const long px = x->get<long>(), py = y->get<long>();
+    if (contact < 0 || contact > 31 || point < 0 || point > 2 ||
+        px < 0 || px > 65535 || py < 0 || py > 65535) return false;
+    const uint32_t bit = uint32_t(1) << contact;
+    if (used & bit) return false;
+    used |= bit; mentioned |= bit;
+    if ((point == 0 && (s->touch_contacts & bit)) ||
+        (point != 0 && !(s->touch_contacts & bit))) {
+      s->Event(4, {{"type", "touch_input_error"}}); return false;
+    }
+    if (point != 2) next |= bit;
+    // Upstream phases match ours: down=0, move=1, up=2, coordinates normalized.
+    action.contacts.push_back({static_cast<int>(contact), static_cast<TouchPhase>(point),
+        px / 65535.f, py / 65535.f});
+  }
+  // Each non-cancel frame is a complete snapshot, including explicit UPs.
+  if ((mentioned & s->touch_contacts) != s->touch_contacts) {
+    s->Event(4, {{"type", "touch_input_error"}}); return false;
+  }
+  if (!s->Send(kMouseStream, action.to_json())) {
+    s->Event(4, {{"type", "touch_input_error"}}); return false;
+  }
+  s->touch_display = display; s->touch_contacts = next;
+  return true;
+}
+// Recovery must send a real cancel (an empty contacts frame) even after UP
+// cleared the local contact mask. Return the local sequence so Java can match
+// any extended-control acknowledgement against exactly this cleanup frame.
+extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nTouchBarrier)(JNIEnv*, jclass, jlong handle, jint display) {
+  auto* s = From(handle);
+  if (!s || !s->controller || s->stopping || display < 0 || display > 7) return 0;
+  const uint32_t sequence = s->NextTouchSequence();
+  RemoteAction action{}; action.type = ControlType::touch_frame;
+  action.touch_display = display;
+  if (!s->Send(kMouseStream, action.to_json())) return 0;
+  s->touch_contacts = 0;
+  return static_cast<jlong>(sequence);
 }
 extern "C" JNIEXPORT jstring JNICALL JNI_METHOD(gameLayout)(JNIEnv* env, jclass, jbyteArray request) {
   if (!request || env->GetArrayLength(request) > 1024 * 1024) return nullptr;
@@ -498,7 +642,11 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nPointerRelative)(
   auto* s = From(handle); if (!s) return;
   const std::string message = android_controller::RelativeMouseMessage(flag, dx, dy, wheel);
   if (message.empty()) return;
-  s->TrackMouseButton(flag, Session::ButtonState::relative_down);
+  if (flag >= 1 && flag <= 6) {
+    const unsigned bit = 1u << ((flag - 1) / 2);
+    if (flag & 1) { s->pressed_buttons |= bit; s->relative_buttons |= bit; }
+    else { s->pressed_buttons &= ~bit; s->relative_buttons &= ~bit; }
+  }
   s->Send(kMouseStream, message);
 }
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nKey)(JNIEnv*, jclass, jlong handle, jint key, jboolean down) {
@@ -524,12 +672,27 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nControl)(
   auto* s = From(handle); if (!s) return;
   RemoteAction action{};
   if (type == display_id && value >= 0 && value < 8) {
+    if (s->display.load() != value && !s->CancelTouch()) return;
     { std::lock_guard<std::mutex> lock(s->render_mutex); s->display = value; ++s->video_generation; s->renderer.Clear(); s->DetachDecoderSurface(); s->width = s->height = 0; }
     action.type = display_id; action.d = value;
   } else if (type == audio_capture) {
     action.type = audio_capture; action.a = value != 0;
   } else return;
   s->Send(kControlStream, action.to_json());
+}
+extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nExtendedControl)(
+    JNIEnv* env, jclass, jlong handle, jbyteArray data) {
+  auto* s = From(handle);
+  if (!s || !s->controller || s->stopping || !data) return false;
+  const auto size = env->GetArrayLength(data);
+  if (size <= 0 || size > 100000) return false;
+  std::string bytes(size, '\0');
+  env->GetByteArrayRegion(data, 0, size, reinterpret_cast<jbyte*>(bytes.data()));
+  if (env->ExceptionCheck()) return false;
+  const auto request = json::parse(bytes, nullptr, false);
+  if (!android_controller::ValidExtendedRequest(request)) return false;
+  if (size > 4096 && request.value("method", std::string{}) != "terminal_pty") return false;
+  return MiniRtcSendReliableDataFrame(s->controller, bytes.data(), bytes.size(), kControlStream) == 0;
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nVideoSettings)(
     JNIEnv*, jclass, jlong handle, jint quality, jint rate, jint preference, jlong request_id) {

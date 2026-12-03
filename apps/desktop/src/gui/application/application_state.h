@@ -33,7 +33,7 @@ struct InteractionState {
   int screen_height_ = 720;
   std::atomic<int> selected_display_{0};
   char remote_id_display_[12] = "";
-  bool need_to_rejoin_ = false;
+  std::atomic<bool> need_to_rejoin_{false};
   std::chrono::steady_clock::time_point last_rejoin_check_time_ =
       std::chrono::steady_clock::now();
   std::string controlled_remote_id_;

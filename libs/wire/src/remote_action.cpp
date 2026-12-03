@@ -260,6 +260,11 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
       }
       if (action.pointer_sequence) object["mouse"]["seq"] = action.pointer_sequence;
       break;
+    case ControlType::relative_mouse:
+      if (!ValidRelativeMouse(action.rm)) return {};
+      object["relative_mouse"] = {{"version", 1}, {"dx", action.rm.dx},
+          {"dy", action.rm.dy}, {"s", action.rm.s}, {"flag", action.rm.flag}};
+      break;
     case ControlType::text_input:
       if (action.text.empty() || action.text.size() > kMaxTextInputBytes ||
           action.text.find('\0') != std::string::npos) return {};
@@ -466,6 +471,26 @@ bool RemoteAction::FromJson(const std::string& json_string,
             !ReadMouseDelta(mouse, "dy", output.m.dy)) return false;
         break;
       }
+      case ControlType::relative_mouse: {
+        // This extension is deliberately strict, including the outer type. JSON
+        // float-to-int coercion and unrecognized extensions are not input.
+        int64_t raw_type;
+        if (!object.is_object() || object.size() != 2 ||
+            !ReadInteger(object, "type", 20, 20, raw_type)) return false;
+        const auto& value = object.at("relative_mouse");
+        if (!value.is_object() || value.size() != 5) return false;
+        for (auto it = value.begin(); it != value.end(); ++it)
+          if (it.key() != "version" && it.key() != "dx" && it.key() != "dy" &&
+              it.key() != "s" && it.key() != "flag") return false;
+        int64_t version, dx, dy, wheel, flag;
+        if (!ReadInteger(value, "version", 1, 1, version) ||
+            !ReadInteger(value, "dx", -32767, 32767, dx) ||
+            !ReadInteger(value, "dy", -32767, 32767, dy) ||
+            !ReadInteger(value, "s", -120, 120, wheel) ||
+            !ReadInteger(value, "flag", 0, 8, flag)) return false;
+        output.rm = {int(dx), int(dy), int(wheel), static_cast<MouseFlag>(flag)};
+        break;
+      }
       case ControlType::text_input:
         output.text = object.at("text").get<std::string>();
         if (output.text.empty() || output.text.size() > kMaxTextInputBytes ||
@@ -563,7 +588,9 @@ bool RemoteAction::FromJson(const std::string& json_string,
         for (const auto* field : {"quality", "frame_rate", "preference"}) {
           if (!settings.at(field).is_number_integer()) return false;
           const auto value = settings.at(field).get<int64_t>();
-          if (value < 0 || value > kVideoFrameRates.back()) return false;
+          const int64_t maximum = std::strcmp(field, "frame_rate") == 0
+                                      ? kVideoFrameRates.back() : 2;
+          if (value < 0 || value > maximum) return false;
         }
         output.vs = {settings.at("quality").get<int>(),
                      settings.at("frame_rate").get<int>(),

@@ -1,0 +1,123 @@
+import { Theme } from "ui_theme.slint";
+import { Btn, BtnOutline, Field } from "primitives.slint";
+import { IconButton, Dialog, MenuPlate, MenuItem } from "uu_kit.slint";
+import { Ico } from "uu_icons.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct TerminalSessionRow {
+    id: string,
+    name: string,
+    created: string,
+    state: string,
+    attached: bool,
+    running: bool,
+}
+
+export component TerminalSessionsWindow inherits Window {
+    in property <string> device-name;
+    in property <[TerminalSessionRow]> sessions;
+    in property <string> status;
+    in property <bool> busy: false;
+    in property <bool> action-busy: false;
+    in property <bool> supported: false;
+    in-out property <string> new-name;
+    in-out property <string> rename-id;
+    in-out property <string> rename-name;
+    private property <string> menu-id: "";
+    private property <string> selected-id: "";
+    private property <length> menu-y: 0px;
+    callback refresh;
+    callback create-session(string);
+    callback attach-session(string);
+    callback detach-session(string);
+    callback rename-session(string, string);
+    callback kill-session(string);
+    callback close-window;
+
+    title: "终端会话";
+    preferred-width: 680px;
+    preferred-height: 480px;
+    min-width: 600px;
+    min-height: 380px;
+    background: #ffffff;
+
+    VerticalLayout {
+        padding-left: 24px; padding-right: 24px;
+        padding-top: 20px; padding-bottom: 18px;
+        spacing: 16px;
+        HorizontalLayout {
+            height: 34px;
+            Text { text: root.device-name; font-size: 17px; font-weight: 700; color: #24272b; vertical-alignment: center; }
+            Rectangle { width: 10px; }
+            Rectangle {
+                width: 8px; height: 34px;
+                Rectangle { x: 0px; y: 13px; width: 8px; height: 8px; border-radius: 4px; background: Theme.success; }
+            }
+            Text { text: "已连接"; font-size: 12px; color: #78818a; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            BtnOutline { text: "创建新的终端会话"; width: 150px; height: 32px; enabled: root.supported && !root.action-busy; clicked => { root.new-name = "session-" + root.sessions.length; root.create-session(root.new-name); } }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                spacing: 5px;
+                for row[index] in root.sessions: Rectangle {
+                    height: 64px;
+                    background: #ffffff;
+                    border-width: 1px; border-color: #e0e4e8; border-radius: 5px;
+                    Text {
+                        x: 14px; y: 10px; width: parent.width - 166px; height: 22px;
+                        text: row.name; font-size: 14px; color: #282c31;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    Text {
+                        x: 14px; y: 34px; width: parent.width - 166px; height: 18px;
+                        text: row.created; font-size: 11px; color: #87909a;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    BtnOutline {
+                        x: parent.width - 138px; y: 18px; width: 86px; height: 28px;
+                        text: "打开终端"; enabled: root.supported && !root.action-busy;
+                        clicked => { root.attach-session(row.id); }
+                    }
+                    IconButton {
+                        x: parent.width - 44px; y: 16px; width: 30px; height: 30px;
+                        icon: Ico.more-horizontal;
+                        clicked => {
+                            root.menu-id = root.menu-id == row.id ? "" : row.id;
+                            root.selected-id = row.id; root.rename-name = row.name;
+                            root.menu-y = 20px + 34px + 16px + index * 69px + 34px;
+                        }
+                    }
+                }
+                if root.sessions.length == 0: Text { text: "还没有终端会话"; color: #8a929a; }
+            }
+        }
+    }
+    if root.menu-id != "": TouchArea {
+        x: 0px; y: 0px; width: root.width; height: root.height; z: 0;
+        clicked => { root.menu-id = ""; }
+    }
+    if root.menu-id != "": MenuPlate {
+        x: root.width - 248px; y: min(root.menu-y, root.height - 84px);
+        width: 210px; height: 72px; z: 1;
+        VerticalLayout {
+            padding-top: 4px; padding-bottom: 4px; spacing: 0px;
+            MenuItem { label: "重命名"; clicked => { root.rename-id = root.selected-id; root.menu-id = ""; } }
+            MenuItem { label: "终止会话"; danger: true; clicked => { root.kill-session(root.menu-id); root.menu-id = ""; } }
+        }
+    }
+    if root.rename-id != "": Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height; z: 5;
+        background: #00000055;
+        Dialog {
+            x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+            width: 420px; height: 220px; title: "重命名终端会话";
+            primary-text: "保存"; secondary-text: "取消";
+            primary => { root.rename-session(root.rename-id, root.rename-name); root.rename-id = ""; root.rename-name = ""; }
+            secondary => { root.rename-id = ""; root.rename-name = ""; }
+            Field { x: 24px; y: 96px; width: parent.width - 48px; text <=> root.rename-name; placeholder: "会话名称"; }
+        }
+    }
+}

@@ -23,6 +23,9 @@ class DeviceLogin {
                const TrustedDevices* identity, char* response, size_t capacity);
   bool Pending() const { return phase_ != Phase::Idle; }
   bool UsedPassword() const { return used_password_; }
+  // True when the last login attempt was rejected by the server's device-key
+  // binding rather than by the transport or a transient failure.
+  bool KeyAuthRejected() const { return key_auth_rejected_; }
 
   bool IdentityRejected() const { return recovery_ == Recovery::Rejected; }
   bool RequestRegistration() {
@@ -42,6 +45,7 @@ class DeviceLogin {
   std::string password_;
   Phase phase_ = Phase::Idle;
   bool used_password_ = false;
+  bool key_auth_rejected_ = false;
 };
 }  // namespace crossdesk
 

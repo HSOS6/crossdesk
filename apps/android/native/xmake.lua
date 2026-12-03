@@ -6,6 +6,7 @@ set_policy("package.precompiled", false)
 add_cxflags("-fPIC")
 includes("../../../deps/submodules/minirtc")
 add_requires("openssl3 3.3.2", {system = false, configs = {shared = false}})
+includes("host-windows.lua")
 
 includes("../../../libs/controller/mobile_direct.lua")
 target("crossdesk_android")

@@ -1,0 +1,589 @@
+// New component library for the rebuilt CrossDesk UI.
+//
+// Nothing here is derived from the previous UI: each control is drawn from the
+// design system in ui_theme.slint. Names are short and semantic, and every
+// colour, radius and duration is a token.
+//
+// Rules baked in:
+//   * press feedback lands on pointer-down (colour), release only settles
+//   * focus ring is 2px, snaps on with no animation
+//   * one filled accent control per screen; everything else is outline or text
+import { Theme } from "ui_theme.slint";
+
+// ---------------------------------------------------------------- containers
+
+// A pane of content: canvas ground, no border, no shadow.
+export component Panel inherits Rectangle {
+    in property <length> pad: Theme.pane-padding;
+    background: transparent;
+    @children
+}
+
+// The one card: pure white on the paper-grey ground, hairline edge, radius 16.
+export component Card inherits Rectangle {
+    in property <color> fill: Theme.surface-raised;
+    in property <length> radius: Theme.radius-lg;
+    in property <bool> outlined: true;
+    background: root.fill;
+    border-width: root.outlined ? 1px : 0px;
+    border-color: Theme.border;
+    border-radius: root.radius;
+    @children
+}
+
+// Rows inside a card or list: 1px hairline between rows only.
+export component Divider inherits Rectangle {
+    in property <color> line: Theme.hairline;
+    height: 1px;
+    background: root.line;
+}
+
+// A floating layer: menu, popover, sheet, toast. The only place a shadow lives.
+export component Floating inherits Rectangle {
+    in property <int> level: 2;
+    background: Theme.surface-raised;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-xl;
+    drop-shadow-color: root.level >= 3 ? Theme.shadow-3-color : Theme.shadow-2-color;
+    drop-shadow-blur: root.level >= 3 ? Theme.shadow-3-blur : Theme.shadow-2-blur;
+    drop-shadow-offset-y: root.level >= 3 ? Theme.shadow-3-offset : Theme.shadow-2-offset;
+    @children
+}
+
+// Full-window dim layer behind a sheet. Fades only.
+export component Scrim inherits Rectangle {
+    in-out property <bool> open: false;
+    background: Theme.scrim;
+    opacity: root.open ? 1 : 0;
+    animate opacity { duration: root.open ? Theme.motion-panel : Theme.motion-move; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+}
+
+// ---------------------------------------------------------------- typography
+
+export component Title inherits Text {
+    color: Theme.ink;
+    font-family: Theme.font;
+    font-size: Theme.text-title;
+    font-weight: Theme.text-title-weight;
+    letter-spacing: Theme.text-title-tracking;
+    vertical-alignment: center;
+}
+
+export component Heading inherits Text {
+    color: Theme.ink;
+    font-family: Theme.font;
+    font-size: Theme.text-heading;
+    font-weight: Theme.text-heading-weight;
+    letter-spacing: Theme.text-heading-tracking;
+    vertical-alignment: center;
+}
+
+export component Body inherits Text {
+    color: Theme.ink;
+    font-family: Theme.font;
+    font-size: Theme.text-body;
+    font-weight: Theme.text-body-weight;
+    letter-spacing: Theme.text-body-tracking;
+    vertical-alignment: center;
+}
+
+export component Muted inherits Text {
+    color: Theme.ink-muted;
+    font-family: Theme.font;
+    font-size: Theme.text-caption;
+    font-weight: Theme.text-caption-weight;
+    letter-spacing: Theme.text-caption-tracking;
+    vertical-alignment: center;
+}
+
+export component Label inherits Text {
+    color: Theme.ink-muted;
+    font-family: Theme.font;
+    font-size: Theme.text-label;
+    font-weight: Theme.text-label-weight;
+    vertical-alignment: center;
+}
+
+// The 9-digit identity: monospace, one size app-wide.
+export component IdText inherits Text {
+    color: Theme.ink;
+    font-family: Theme.font-mono;
+    font-size: Theme.text-display;
+    font-weight: Theme.text-display-weight;
+    letter-spacing: Theme.text-display-tracking;
+    vertical-alignment: center;
+}
+
+// ---------------------------------------------------------------- indicators
+
+export component Dot inherits Rectangle {
+    in property <color> tone: Theme.success;
+    in property <length> size: 6px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.tone;
+}
+
+// Dot plus its word: colour never carries meaning alone.
+export component StatusChip inherits Rectangle {
+    in property <string> text;
+    in property <color> tone: Theme.success;
+    height: 20px;
+    width: 8px + 6px + 5px + chip.preferred-width + 9px;
+    border-radius: root.height / 2;
+    background: Theme.dark ? #ffffff14 : #1111110d;
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 9px; spacing: 5px; alignment: center;
+        Dot { tone: root.tone; }
+        chip := Text {
+            text: root.text; color: Theme.ink-muted;
+            font-family: Theme.font; font-size: Theme.text-micro;
+            font-weight: Theme.text-micro-weight; vertical-alignment: center;
+        }
+    }
+}
+
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> tone: Theme.accent;
+    height: 20px;
+    width: max(18px, badge.preferred-width + 12px);
+    border-radius: 9px;
+    background: Theme.wash-selected;
+    badge := Text {
+        width: parent.width; height: parent.height; text: root.text;
+        color: root.tone; font-family: Theme.font;
+        font-size: Theme.text-micro; font-weight: 600;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+export component Avatar inherits Rectangle {
+    in property <string> initial: "";
+    in property <string> glyph: "";
+    in property <length> size: 24px;
+    width: root.size; height: root.size;
+    border-radius: root.size / 2;
+    background: Theme.wash-selected;
+    if root.initial != "": Text {
+        width: parent.width; height: parent.height; text: root.initial;
+        color: Theme.accent; font-family: Theme.font;
+        font-size: Theme.text-micro; font-weight: 600;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    if root.initial == "": Text {
+        width: parent.width; height: parent.height; text: root.glyph;
+        color: Theme.accent; font-family: "Font Awesome 6 Free"; font-weight: 900;
+        font-size: Theme.text-caption;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+// ---------------------------------------------------------------- glyphs
+
+// Every Font Awesome glyph in the app goes through this component.
+//
+// A FA outline is wider than the em square it is drawn in: fa-link measures
+// 1.25em, fa-desktop 1.125em, fa-gear exactly 1em. A text box authored as
+// "width: 16px; font-size: 16px" therefore cuts the outline in half on both
+// sides — the sidebar icons were losing a sliver of every shape that way.
+//
+// So the box is never authored in px: it is measured from the font itself
+// (preferred-width is the glyph's own advance) and then centred on the slot the
+// surrounding row reserved for it. Solid FA also reads a touch low on the line
+// box, hence the one-pixel lift.
+export component Glyph inherits Text {
+    in property <string> glyph: "";
+    in property <length> glyph-size: Theme.icon-sm;
+    in property <color> tone: Theme.ink-muted;
+    // The space the row reserved for the icon, and where that space starts.
+    in property <length> slot: Theme.icon-sm;
+    in property <length> slot-x: 0px;
+    in property <length> nudge: -1px;
+    text: root.glyph;
+    color: root.tone;
+    font-family: "Font Awesome 6 Free";
+    font-weight: 900;
+    font-size: root.glyph-size;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    width: max(root.slot, self.preferred-width);
+    height: 100%;
+    y: root.nudge;
+    x: root.slot-x + (root.slot - self.width) / 2;
+    accessible-role: none;
+}
+
+// ---------------------------------------------------------------- buttons
+
+// The filled action: accent ground, or a flat grey plate while unavailable.
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: Theme.control-height;
+
+    width: max(88px, btn-label.preferred-width + 32px);
+    border-radius: Theme.radius-sm;
+    background: !root.enabled ? Theme.disabled-fill
+        : touch.pressed ? Theme.accent-press
+        : touch.has-hover ? Theme.accent-hover
+        : Theme.accent;
+    animate background { duration: Theme.motion-press; easing: ease; }
+    btn-label := Text {
+        width: parent.width - 24px; height: parent.height;
+        x: 12px;
+        text: root.text;
+        color: root.enabled ? Theme.on-accent : Theme.on-disabled;
+        font-family: Theme.font; font-size: Theme.t-body; font-weight: 400;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// The standard action: white plate, hairline edge, a darker foot.
+export component BtnOutline inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    callback clicked;
+    height: Theme.control-height;
+
+    width: max(88px, outline-label.preferred-width + 32px);
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: !root.enabled ? Theme.surface
+        : touch.pressed ? Theme.wash-press : touch.has-hover ? Theme.surface : Theme.surface-raised;
+    animate background { duration: Theme.motion-press; easing: ease; }
+    Rectangle {
+        x: 2px; y: parent.height - 1px;
+        width: parent.width - 4px; height: 1px;
+        background: root.enabled && !touch.pressed ? Theme.border-strong : Theme.border;
+    }
+    outline-label := Text {
+        x: 12px; width: parent.width - 24px; height: parent.height;
+        text: root.text;
+        color: !root.enabled ? Theme.ink-subtle : root.danger ? Theme.danger : Theme.ink;
+        font-family: Theme.font; font-size: Theme.t-body; font-weight: 400;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Text-shaped action with an underline on hover.
+export component Link inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    in property <length> text-size: Theme.text-label;
+    in property <int> text-weight: 500;
+    callback clicked;
+    height: Theme.control-height-sm;
+    width: link-label.preferred-width + 2px;
+    link-label := Text {
+        width: parent.width; height: parent.height;
+        text: root.text;
+        color: !root.enabled ? Theme.ink-subtle
+            : root.danger ? Theme.danger
+            : touch.has-hover ? Theme.accent-hover : Theme.accent;
+        font-family: Theme.font; font-size: root.text-size; font-weight: root.text-weight;
+        vertical-alignment: center; horizontal-alignment: left; overflow: elide;
+        animate color { duration: Theme.motion-hover; easing: ease; }
+    }
+    Rectangle {
+        y: parent.height - 1px; height: 1px; width: parent.width;
+        background: root.danger ? Theme.danger : Theme.accent;
+        opacity: touch.has-hover && root.enabled ? 1 : 0;
+        animate opacity { duration: Theme.motion-hover; easing: ease; }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Square icon action with an anchored tooltip.
+export component IconBtn inherits Rectangle {
+    in property <string> glyph;
+    in property <string> tooltip;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    in property <length> glyph-size: Theme.icon;
+    in property <color> tone: Theme.ink-muted;
+    callback clicked;
+    width: Theme.control-height; height: Theme.control-height;
+    border-radius: Theme.radius-sm;
+    background: touch.pressed ? Theme.wash-press
+        : touch.has-hover ? Theme.wash-hover
+        : root.active ? Theme.wash-selected : transparent;
+    animate background { duration: Theme.motion-press; easing: ease; }
+    Text {
+        width: parent.width; height: parent.height; text: root.glyph;
+        color: !root.enabled ? Theme.ink-subtle : root.active ? Theme.accent : root.tone;
+        font-family: "Font Awesome 6 Free"; font-weight: 900;
+        font-size: root.glyph-size;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if touch.has-hover && root.tooltip != "": Rectangle {
+        x: min(root.width - self.width, 0px);
+        y: root.height + 4px;
+        width: tip.preferred-width + 16px; height: 24px;
+        background: Theme.dark ? #f2f2f2f2 : #30343bf5;
+        border-radius: Theme.radius-sm;
+        drop-shadow-color: Theme.shadow-2-color;
+        drop-shadow-blur: Theme.shadow-2-blur;
+        drop-shadow-offset-y: Theme.shadow-2-offset;
+        z: 40;
+        tip := Text {
+            text: root.tooltip; color: Theme.dark ? #111111 : #ffffff;
+            font-family: Theme.font; font-size: Theme.text-micro; font-weight: 500;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- inputs
+
+// 32px text field: sunken well, hairline edge, 2px focus ring that never animates.
+export component Field inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> invalid: false;
+    in property <bool> mono: false;
+    in property <int> max-length: 0;
+    in property <bool> secret: false;
+    in property <bool> numeric: false;
+    in property <length> tracking: 0px;
+    out property <bool> has-focus: field.has-focus;
+    callback submitted();
+    callback edited(string);
+    callback focus-changed(bool);
+    public function focus-input() { field.focus(); }
+    public function select-input() { field.focus(); field.select-all(); }
+    // The border never changes width, so nothing inside shifts when the field
+    // takes focus: the ring is drawn as an inner 2px overlay instead.
+    height: Theme.field-height;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: root.invalid ? Theme.danger : Theme.border;
+    background: !root.enabled ? Theme.surface : Theme.surface-raised;
+    // Fluent text box: the foot of the box carries the state.
+    Rectangle {
+        x: 1px;
+        y: parent.height - self.height;
+        width: parent.width - 2px;
+        height: field.has-focus ? 2px : 1px;
+        border-radius: 1px;
+        background: root.invalid ? Theme.danger
+            : field.has-focus ? Theme.focus-ring : Theme.border-strong;
+    }
+
+    // One 20px line box, centred: every field in the app puts its text on the
+    // same baseline, whatever the field's height.
+    field := TextInput {
+        x: 10px;
+        y: (parent.height - 20px) / 2;
+        width: parent.width - 20px;
+        height: 20px;
+        text <=> root.text;
+        enabled: root.enabled;
+        input-type: root.secret ? InputType.password : (root.numeric ? InputType.number : InputType.text);
+        font-family: root.mono ? Theme.font-mono : Theme.font;
+        font-size: Theme.t-body;
+        letter-spacing: root.tracking;
+        color: Theme.ink;
+        single-line: true;
+        wrap: no-wrap;
+        vertical-alignment: center;
+        selection-foreground-color: Theme.on-accent;
+        selection-background-color: Theme.accent;
+        edited => { root.edited(self.text); }
+        accepted => { root.submitted(); }
+    }
+    if root.text == "" && !field.has-focus: Text {
+        x: 10px;
+        y: (parent.height - 20px) / 2;
+        width: parent.width - 20px;
+        height: 20px;
+        text: root.placeholder;
+        color: Theme.ink-subtle;
+        font-family: Theme.font;
+        font-size: Theme.t-body;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    field-focus := FocusScope { width: 0px; height: 0px; }
+}
+
+// A labelled field: label above, hint or error below.
+export component FieldRow inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <string> error;
+    in property <bool> mono: false;
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> secret: false;
+    callback submitted();
+    callback edited(string);
+    height: 18px + 6px + Theme.field-height + (root.error != "" || root.hint != "" ? 18px : 0px);
+    VerticalLayout {
+        spacing: 6px;
+        Label { text: root.label; height: 18px; }
+        Field {
+            text <=> root.text; placeholder: root.placeholder; mono: root.mono;
+            secret: root.secret; invalid: root.error != "";
+            submitted => { root.submitted(); }
+            edited(v) => { root.edited(v); }
+        }
+        if root.error != "": Text {
+            text: root.error; color: Theme.danger;
+            font-family: Theme.font; font-size: Theme.text-caption;
+            vertical-alignment: center;
+        }
+        if root.error == "" && root.hint != "": Muted { text: root.hint; }
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    // The touch target is 34: it matches the height of a dropdown, so a switch
+    // and a select share one centre line inside a settings row.
+    width: 40px; height: 34px;
+    background: transparent;
+    pill := Rectangle {
+        x: 0px; y: (parent.height - 20px) / 2;
+        width: 40px; height: 20px;
+        border-radius: 10px;
+        border-width: root.checked ? 0px : 1px;
+        border-color: root.enabled ? Theme.ink-muted : Theme.border-strong;
+        background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : transparent;
+        animate background { duration: Theme.motion-move; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        Rectangle {
+            x: root.checked ? parent.width - self.width - 4px : 4px;
+            y: 4px; width: 12px; height: 12px; border-radius: 6px;
+            background: root.checked ? Theme.on-accent : root.enabled ? Theme.ink-muted : Theme.border-strong;
+            animate x { duration: Theme.motion-move; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        }
+    }
+    TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.checked = !root.checked; root.toggled(root.checked); } }
+}
+
+export component Check inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    // `interactive: false` shows a marked state that cannot be toggled — used on
+    // selected tiles and in read-only rows. The marked look never dims.
+    in property <bool> interactive: true;
+    in property <string> label: "";
+    callback toggled(bool);
+    width: root.label == "" ? 16px : 16px + 8px + check-label-metrics.preferred-width;
+    height: 16px;
+    background: transparent;
+    Rectangle {
+        x: 0px; y: 0px; width: 16px; height: 16px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.ink-muted;
+        background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.surface-raised;
+        animate background, border-color { duration: Theme.motion-press; easing: ease; }
+        if root.checked: Image {
+            x: 2px; y: 2px; width: 12px; height: 12px;
+            source: @image-url("icons/uu/check.svg");
+            colorize: Theme.on-accent;
+        }
+    }
+    check-label-metrics := Text {
+        visible: false; accessible-role: none;
+        text: root.label; font-family: Theme.font; font-size: Theme.t-body;
+    }
+    if root.label != "": Text {
+        x: 24px; width: parent.width - 24px; height: parent.height;
+        text: root.label; color: Theme.ink;
+        font-family: Theme.font; font-size: Theme.t-body;
+        vertical-alignment: center; overflow: elide;
+    }
+    TouchArea {
+        enabled: root.enabled && root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => { root.checked = !root.checked; root.toggled(root.checked); }
+    }
+}
+
+// ---------------------------------------------------------------- navigation
+
+// Sidebar destination: glyph + word on a 42px row, accent wash when current.
+export component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph;
+    in property <bool> current: false;
+    in property <bool> collapsed: false;
+    callback clicked;
+    height: 42px;
+    border-radius: Theme.radius-md;
+    background: nav-touch.pressed ? Theme.wash-press
+        : nav-touch.has-hover ? Theme.wash-hover
+        : root.current ? Theme.accent-soft : transparent;
+    animate background { duration: Theme.motion-hover; easing: ease; }
+    nav-mark := Glyph {
+        glyph: root.glyph;
+        glyph-size: Theme.icon;
+        slot: 18px;
+        slot-x: 14px;
+        tone: root.current ? Theme.accent : Theme.ink-muted;
+        visible: !root.collapsed;
+    }
+    Text {
+        x: root.collapsed ? 0px : 44px;
+        width: parent.width - self.x - 12px; height: parent.height;
+        text: root.label;
+        color: root.current ? Theme.accent : Theme.ink-muted;
+        font-family: Theme.font; font-size: Theme.text-label;
+        font-weight: root.current ? 600 : 500;
+        vertical-alignment: center; horizontal-alignment: root.collapsed ? center : left;
+        overflow: elide;
+    }
+    nav-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// A row in a menu or a list, 28px tall, with optional glyph and shortcut.
+export component MenuRow inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph: "";
+    in property <bool> danger: false;
+    in property <bool> current: false;
+    callback clicked;
+    height: 28px;
+    border-radius: Theme.radius-xs;
+    background: row-touch.pressed ? Theme.wash-press
+        : row-touch.has-hover ? Theme.wash-hover
+        : root.current ? Theme.wash-selected : transparent;
+    Text {
+        x: 8px; width: parent.width - 16px; height: parent.height;
+        text: (root.glyph == "" ? "" : root.glyph + "   ") + root.label;
+        color: root.danger ? Theme.danger : Theme.ink;
+        font-family: Theme.font; font-size: Theme.text-body;
+        vertical-alignment: center; overflow: elide;
+    }
+    row-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// ---------------------------------------------------------------- progress
+
+export component Meter inherits Rectangle {
+    in property <float> value: 0;
+    in property <color> tone: Theme.accent;
+    height: 2px;
+    border-radius: 1px;
+    background: Theme.surface-sunken;
+    Rectangle {
+        width: parent.width * max(0, min(1, root.value));
+        height: parent.height;
+        border-radius: 1px;
+        background: root.tone;
+    }
+}

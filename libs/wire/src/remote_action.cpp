@@ -458,6 +458,7 @@ bool RemoteAction::FromJson(const std::string& json_string,
                                      p[2].get<float>(), p[3].get<float>()});
         }
         break;
+      }
       case ControlType::mouse: {
         const auto& mouse = object.at("mouse");
         output.pointer_sequence = mouse.value("seq", uint64_t{0});

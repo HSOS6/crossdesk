@@ -324,7 +324,7 @@ export component GalleryView inherits Rectangle {
             text: GalleryStrings.device-count(root.count);
             overflow: elide;
         }
-        GroupFilter {
+        group-filter := GroupFilter {
             x: count-text.x + count-text.width + Theme.space-2;
             y: (parent.height - self.height) / 2;
             width: max(96px, min(156px, selection-toggle.x - Theme.space-2 - self.x));
@@ -1228,7 +1228,7 @@ export component GalleryView inherits Rectangle {
                 placeholder: root.adding-ip ? "home.example.net:52888" : GalleryStrings.texts[192];
                 numeric: !root.adding-ip;
                 mono: true;
-                accepted => { password.focus-input(); }
+                submitted => { password.focus-input(); }
             }
             Label {
                 x: Theme.space-5; y: 132px;
@@ -1242,7 +1242,7 @@ export component GalleryView inherits Rectangle {
                 height: Theme.field-height;
                 placeholder: GalleryStrings.texts[194];
                 secret: true;
-                accepted => { group.focus-input(); }
+                submitted => { group.focus-input(); }
             }
             Label {
                 x: Theme.space-5; y: 196px;

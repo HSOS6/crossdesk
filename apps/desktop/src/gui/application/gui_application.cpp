@@ -5456,12 +5456,25 @@ void GuiApplication::SyncMainWindow() {
 #endif
   const bool identity_rejected = CanRegisterDevice();
   const bool signal_reconnecting = signal_connection_indicator_.Update(signal_online);
-  if (signal_online && !announced_self_ && account_client_ &&
-      !std::string(client_id_).empty()) {
-    announced_self_ = true;
-    account_client_->Announce(std::string(client_id_),
-                              std::string(GetHostName()),
-                              shell::CollectDeviceFacts());
+  const auto announce_now = std::chrono::steady_clock::now();
+  if (signal_online && !announced_self_ && !self_announce_in_flight_ &&
+      account_client_ && !std::string(client_id_).empty() &&
+      announce_now >= next_self_announce_at_) {
+    self_announce_in_flight_ = true;
+    account_client_->Announce(
+        std::string(client_id_), std::string(GetHostName()),
+        shell::CollectDeviceFacts(), [this](const account::Result& result) {
+          self_announce_in_flight_ = false;
+          if (result.ok) {
+            announced_self_ = true;
+            return;
+          }
+          // Do not permanently suppress device facts after a transient service
+          // outage; retry slowly while the signaling session stays connected.
+          next_self_announce_at_ = std::chrono::steady_clock::now() + 30s;
+          LOG_WARN("Account device announce failed; will retry later: {}",
+                   result.error);
+        });
   }
   for (const auto& main : {ui_->main, ui_->wall}) {
 #if defined(__OHOS__)

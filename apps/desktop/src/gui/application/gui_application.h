@@ -240,8 +240,10 @@ private:
   std::unique_ptr<SlintUi> ui_;
   std::unique_ptr<UpdateChecker> update_checker_;
   std::unique_ptr<account::AccountClient> account_client_;
-  // 名字只上报一次：信令第一次连上时推给账号服务。
+  // Device facts are retried after transient account-service failures.
   bool announced_self_ = false;
+  bool self_announce_in_flight_ = false;
+  std::chrono::steady_clock::time_point next_self_announce_at_{};
 #if CROSSDESK_HAS_UPDATER
   std::unique_ptr<updater::Controller> updater_;
 #endif

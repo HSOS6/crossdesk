@@ -482,6 +482,10 @@ int SettingsManager::Load() {
       ActivateCachedPublicIdentity();
       owner_.thumbnail_ = std::make_shared<Thumbnail>(owner_.cache_path_ + "/thumbnails/",
           owner_.aes128_key_, owner_.aes128_iv_);
+      // The history upgrade below dereferences legacy_history_; the stable
+      // identity path returns early, so it must be created here as well.
+      legacy_history_ = std::make_shared<Thumbnail>(owner_.cache_path_ + "/thumbnails/",
+          owner_.aes128_key_, owner_.aes128_iv_);
       owner_.language_button_value_ = static_cast<int>(owner_.config_center_->GetLanguage());
       owner_.video_encode_format_button_value_ = static_cast<int>(owner_.config_center_->GetVideoEncodeFormat());
       owner_.enable_self_hosted_ = owner_.config_center_->IsSelfHosted();
@@ -845,6 +849,7 @@ bool SettingsManager::UpgradeHistory() try {
 }
 
 bool SettingsManager::MoveLegacyHistory(const std::filesystem::path& directory) {
+  if (!legacy_history_) return false;
   const std::filesystem::path root(owner_.cache_path_);
   Thumbnail destination((directory / "thumbnails").string(), owner_.aes128_key_, owner_.aes128_iv_);
   // Older versions encoded the entire record in the screenshot filename.

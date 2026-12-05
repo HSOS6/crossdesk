@@ -181,7 +181,12 @@ Result RequestJson(Result::Kind kind, const std::string& base_url,
 AccountClient::AccountClient(std::filesystem::path cache_dir,
                              std::string base_url)
     : cache_dir_(std::move(cache_dir)), base_url_(std::move(base_url)) {
-  if (PrepareCaCert()) ca_cert_path_ = CaCertPath().string();
+  // Direct connections to the self-hosted IP use MiniRTC's baked root CA.
+  // The canonical HTTPS origin is publicly trusted and should use the system
+  // trust store instead of pinning that IP-only certificate.
+  if (base_url_.find(minirtc::kBakedRootCaHost) != std::string::npos &&
+      PrepareCaCert())
+    ca_cert_path_ = CaCertPath().string();
 }
 
 AccountClient::~AccountClient() { Stop(); }
@@ -331,7 +336,8 @@ void AccountClient::AddDevice(const std::string& device_id,
 
 void AccountClient::Announce(const std::string& device_id,
                              const std::string& name,
-                             const std::map<std::string, std::string>& info) {
+                             const std::map<std::string, std::string>& info,
+                             Callback callback) {
   nlohmann::json body{{"device_id", device_id}, {"name", name}};
   if (!info.empty()) body["info"] = info;
   const std::string payload = body.dump();
@@ -344,7 +350,7 @@ void AccountClient::Announce(const std::string& device_id,
                               "/api/devices/announce", payload,
                               std::string{});
          },
-         nullptr);
+         std::move(callback));
 }
 
 void AccountClient::RemoveDevice(const std::string& device_id,

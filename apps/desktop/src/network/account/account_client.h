@@ -26,8 +26,9 @@
 namespace crossdesk {
 namespace account {
 
-// Default endpoint of the self-hosted account service.
-constexpr const char* kAccountBaseUrl = "https://8.152.212.43:9098";
+// Default endpoint shared with Android and the web account client. The public
+// HTTPS origin is fronted by the signaling proxy and uses the OS trust store.
+constexpr const char* kAccountBaseUrl = "https://desk.xinjianya.top";
 
 struct Device {
   std::string id;
@@ -107,9 +108,11 @@ class AccountClient {
   void AddDevice(const std::string& device_id, const std::string& note,
                  Callback callback);
   void RemoveDevice(const std::string& device_id, Callback callback);
-  // 把本机名字推给账号服务：不需要登录，设备不一定属于任何账号。
+  // Announce local device metadata without an account token. The optional
+  // callback lets the caller retry after a transient transport failure.
   void Announce(const std::string& device_id, const std::string& name,
-                const std::map<std::string, std::string>& info = {});
+                const std::map<std::string, std::string>& info = {},
+                Callback callback = {});
 
   // UI thread: deliver finished results. Returns true when a callback ran, so
   // the caller can re-sync the panel once per batch.
